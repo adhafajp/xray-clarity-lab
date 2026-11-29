@@ -37,3 +37,12 @@ Aplikasi ini membandingkan kinerja Median Filter, Bilateral Filter, dan CLAHE pa
 - `numpy` (operasi matriks, derau, dan perhitungan metrik)
 - `streamlit` (tampilan web interaktif)
 - `matplotlib` dan `pandas` (grafik dan ekspor tabel CSV)
+## Fitur Tambahan: Deteksi AI (MobileNetV2) & Grad-CAM
+
+Aplikasi kini dilengkapi tab ke-5 **Deteksi AI & Grad-CAM** (`src/detector.py`) untuk mengevaluasi pengaruh derau serta ketiga filter klasik terhadap prediksi klasifikasi Deep Learning (*Normal vs Pneumonia*) beserta visualisasi peta panas fokus area paru (**Grad-CAM**).
+
+- **Tanpa bobot model (otomatis aman):** Aplikasi berjalan dengan *Mode Fallback Analisis Opasitas (OpenCV)* sehingga tidak error saat dijalankan secara lokal tanpa GPU/PyTorch.
+- **Mengaktifkan Deep Learning (MobileNetV2 + Grad-CAM):**
+  1. Pasang dependensi AI: `pip install -r requirements-ai.txt`
+  2. Jalankan `notebooks/train_xray_mobilenetv2.ipynb` di Google Colab (GPU T4, ~15 menit) pada dataset publik *Chest X-Ray Images (Pneumonia)* (CC BY 4.0).
+  3. Letakkan file `xray_mobilenetv2.pt` ke folder `models/` (atau unggah langsung di tab **Deteksi AI & Grad-CAM**).

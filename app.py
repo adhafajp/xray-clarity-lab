@@ -7,8 +7,11 @@ from __future__ import annotations
 
 import base64
 import io
+import os
 from html import escape
 from pathlib import Path
+
+os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 
 import cv2
 import matplotlib.pyplot as plt
@@ -22,6 +25,7 @@ from src.filters import run_all_methods
 from src.metrics import evaluate_enhancement
 from src.noise import apply_noise
 from src.sample_generator import create_default_samples
+from src.detector import XRayGradCAMDetector, auto_enhance_image
 
 ROOT = Path(__file__).resolve().parent
 SAMPLE_DIR = ROOT / "data" / "sample_xray"
@@ -48,6 +52,7 @@ PALETTES = {
 }
 
 
+@st.cache_data(show_spinner=False, max_entries=32)
 def load_gray_bytes(raw_bytes: bytes) -> np.ndarray:
     if len(raw_bytes) > MAX_UPLOAD_MB * 1024 * 1024:
         raise ValueError(f"Ukuran berkas maksimal {MAX_UPLOAD_MB} MB.")
@@ -64,10 +69,13 @@ def load_gray_bytes(raw_bytes: bytes) -> np.ndarray:
     return result
 
 
-def load_gray_file(path: Path) -> np.ndarray:
-    image = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+@st.cache_data(show_spinner=False, max_entries=16)
+def load_gray_file(path: str, modified_ns: int, file_size: int) -> np.ndarray:
+    image = cv2.imread(path, cv2.IMREAD_GRAYSCALE)
     if image is None:
         raise FileNotFoundError(f"Citra tidak ditemukan: {path}")
+    if image.ndim != 2 or image.dtype != np.uint8 or min(image.shape) < 16:
+        raise ValueError("Citra contoh harus grayscale 8-bit dan minimal 16 piksel.")
     return image
 
 
@@ -75,6 +83,7 @@ def get_samples() -> list[Path]:
     files = sorted(p for p in SAMPLE_DIR.iterdir() if p.suffix.lower() in {".png", ".jpg", ".jpeg"}) if SAMPLE_DIR.exists() else []
     if not files:
         files = create_default_samples(SAMPLE_DIR)
+    files.sort(key=lambda p: (0 if "asli" in p.name.lower() else 1, p.name.lower()))
     return files
 
 
@@ -211,28 +220,17 @@ def apply_dashboard_theme(theme: str) -> None:
     [data-testid="stSidebar"] .stMarkdown {color:#f6f4ff;}
     [data-testid="stSidebar"] [data-testid="stWidgetLabel"] p {color:#e9e6ff; font-weight:600;}
     [data-testid="stSidebar"] [data-testid="stCaptionContainer"] p {color:#c0bcdd;}
-    [data-testid="stSidebar"] [data-baseweb="select"] > div,
-    [data-testid="stSidebar"] [data-baseweb="input"] > div,
-    [data-testid="stSidebar"] [data-testid="stNumberInput"] input,
-    [data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] {
-      background:rgba(255,255,255,.105)!important; border-color:rgba(255,255,255,.18)!important;
-      color:#fff!important; border-radius:12px!important;
-    }
-    [data-testid="stSidebar"] input {color:#fff!important;}
     [data-testid="stSidebar"] hr {border-color:rgba(255,255,255,.18);}
-    [data-testid="stSidebar"] [data-testid="stExpander"] {
-      border:1px solid rgba(255,255,255,.17); background:rgba(255,255,255,.05); border-radius:15px;
-    }
-    [data-testid="stSidebar"] [data-testid="stExpander"] summary {color:#fff;}
+
     .stApp [data-testid="stVerticalBlockBorderWrapper"] > div {border-radius:16px;}
-    .stApp [data-baseweb="select"] > div,
-    .stApp [data-baseweb="input"] > div {
+    .stApp [data-testid="stMain"] [data-baseweb="select"] > div,
+    .stApp [data-testid="stMain"] [data-baseweb="input"] {
        border-radius:12px; background:var(--card2); color:var(--text);
        border-color:var(--line);
     }
-    .stApp [data-testid="stWidgetLabel"] p,
-    .stApp [data-baseweb="select"] input,
-    .stApp [data-baseweb="input"] input {color:var(--text);}
+    .stApp [data-testid="stMain"] [data-testid="stWidgetLabel"] p,
+    .stApp [data-testid="stMain"] [data-baseweb="select"] input,
+    .stApp [data-testid="stMain"] [data-baseweb="input"] input {color:var(--text);}
     .stApp [data-testid="stFileUploader"] [data-testid="stFileUploaderDropzone"] {
        background:var(--card2); border:1px dashed var(--line); border-radius:13px;
     }
@@ -306,54 +304,175 @@ def apply_dashboard_theme(theme: str) -> None:
       color:var(--muted);font-size:12px;line-height:1.65;margin:13px 0 17px;}
     .gallery-label{font-size:11px;font-weight:800;color:var(--muted);text-transform:uppercase;letter-spacing:.8px;margin:15px 0 8px;}
     .small-foot {font-size:11px;color:var(--muted);margin-top:20px;text-align:center;line-height:1.6;}
-    /* ACCESSIBILITY PATCH 2026-11-24: sidebar text is white in BOTH modes.
-       Keep these AFTER the generic .stApp widget rules to win the cascade. */
+    /* =========================================================
+       SIDEBAR UNIVERSAL THEME (Consistent High Contrast in Light & Dark)
+       ========================================================= */
+    /* General text in sidebar */
+    .stApp [data-testid="stSidebar"] h1,
+    .stApp [data-testid="stSidebar"] h2,
+    .stApp [data-testid="stSidebar"] h3,
+    .stApp [data-testid="stSidebar"] p,
+    .stApp [data-testid="stSidebar"] label,
+    .stApp [data-testid="stSidebar"] span,
+    .stApp [data-testid="stSidebar"] [data-testid="stMarkdownContainer"] p,
+    .stApp [data-testid="stSidebar"] [data-testid="stMarkdownContainer"] span {
+      color:#f7f5ff;
+    }
     .stApp [data-testid="stSidebar"] [data-testid="stWidgetLabel"] p,
     .stApp [data-testid="stSidebar"] [data-testid="stWidgetLabel"] label,
-    .stApp [data-testid="stSidebar"] [data-testid="stMarkdownContainer"] p,
     .stApp [data-testid="stSidebar"] [data-testid="stRadio"] label p,
-    .stApp [data-testid="stSidebar"] [data-testid="stExpander"] summary p,
     .stApp [data-testid="stSidebar"] [data-testid="stSelectbox"] label p,
     .stApp [data-testid="stSidebar"] [data-testid="stSlider"] label p,
     .stApp [data-testid="stSidebar"] [data-testid="stNumberInput"] label p,
     .stApp [data-testid="stSidebar"] [data-testid="stFileUploader"] label p {
-      color:#ffffff!important; -webkit-text-fill-color:#ffffff!important; opacity:1!important;
+      color:#ffffff!important; -webkit-text-fill-color:#ffffff!important;
+      opacity:1!important; font-weight:650!important;
     }
     .stApp [data-testid="stSidebar"] [data-testid="stCaptionContainer"] p,
-    .stApp [data-testid="stSidebar"] [data-testid="stFileUploaderDropzoneInstructions"] span,
-    .stApp [data-testid="stSidebar"] [data-testid="stFileUploaderDropzoneInstructions"] small,
-    .stApp [data-testid="stSidebar"] [data-testid="stFileUploaderDropzoneInstructions"] div,
-    .stApp [data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] small {
-      color:#eeebff!important; -webkit-text-fill-color:#eeebff!important; opacity:1!important;
+    .stApp [data-testid="stSidebar"] small {
+      color:#d1ccf0!important; -webkit-text-fill-color:#d1ccf0!important; opacity:1!important;
     }
-    /* Labels remain white; selected values use dark text on the light field surface. */
+
+    /* Selectbox in sidebar */
+    .stApp [data-testid="stSidebar"] [data-baseweb="select"] > div {
+      background:rgba(255,255,255,.12)!important;
+      border:1px solid rgba(255,255,255,.26)!important;
+      border-radius:12px!important;
+      color:#ffffff!important;
+    }
     .stApp [data-testid="stSidebar"] [data-baseweb="select"] span,
     .stApp [data-testid="stSidebar"] [data-baseweb="select"] input {
-      color:#231d44!important; -webkit-text-fill-color:#231d44!important;
-    }
-    .stApp [data-testid="stSidebar"] [data-testid="stNumberInput"] input {
       color:#ffffff!important; -webkit-text-fill-color:#ffffff!important;
     }
-    /* File uploader: high-contrast violet button and white text on sidebar. */
+    .stApp [data-testid="stSidebar"] [data-baseweb="select"] svg {
+      color:#ffffff!important; fill:#ffffff!important;
+    }
+
+    /* Number Input (Random Seed) in sidebar - fixes invisible input text bug */
+    .stApp [data-testid="stSidebar"] [data-testid="stNumberInput"] [data-testid="stNumberInputContainer"] {
+      background:rgba(255,255,255,.12)!important;
+      background-color:rgba(255,255,255,.12)!important;
+      border:1px solid rgba(255,255,255,.26)!important;
+      border-radius:12px!important;
+      overflow:hidden!important;
+    }
+    .stApp [data-testid="stSidebar"] [data-testid="stNumberInput"] [data-baseweb="input"],
+    .stApp [data-testid="stSidebar"] [data-testid="stNumberInput"] [data-baseweb="input"] > div,
+    .stApp [data-testid="stSidebar"] [data-testid="stNumberInput"] [data-baseweb="base-input"] {
+      background:transparent!important;
+      background-color:transparent!important;
+      border:none!important;
+      box-shadow:none!important;
+    }
+    .stApp [data-testid="stSidebar"] [data-testid="stNumberInput"] input,
+    .stApp [data-testid="stSidebar"] [data-testid="stNumberInputField"] {
+      background:transparent!important;
+      background-color:transparent!important;
+      color:#ffffff!important;
+      -webkit-text-fill-color:#ffffff!important;
+      font-weight:700!important;
+      font-size:14px!important;
+      padding-left:12px!important;
+    }
+    .stApp [data-testid="stSidebar"] [data-testid="stNumberInput"] button {
+      background:rgba(255,255,255,.12)!important;
+      color:#ffffff!important;
+      border:none!important;
+      border-left:1px solid rgba(255,255,255,.18)!important;
+      width:36px!important;
+      transition:background-color .15s ease!important;
+    }
+    .stApp [data-testid="stSidebar"] [data-testid="stNumberInput"] button:hover {
+      background:rgba(255,255,255,.25)!important;
+    }
+    .stApp [data-testid="stSidebar"] [data-testid="stNumberInput"] button svg,
+    .stApp [data-testid="stSidebar"] [data-testid="stNumberInput"] button svg path {
+      color:#ffffff!important;
+      fill:#ffffff!important;
+      stroke:#ffffff!important;
+    }
+
+    /* Expanders in sidebar (Median Filter, Bilateral Filter, CLAHE) - fixes invisible header bug */
+    .stApp [data-testid="stSidebar"] [data-testid="stExpander"] {
+      border:1px solid rgba(255,255,255,.20)!important;
+      background:rgba(255,255,255,.05)!important;
+      border-radius:14px!important;
+      overflow:hidden!important;
+      margin-bottom:11px!important;
+    }
+    .stApp [data-testid="stSidebar"] [data-testid="stExpander"] summary {
+      background:rgba(255,255,255,.08)!important;
+      color:#ffffff!important;
+      -webkit-text-fill-color:#ffffff!important;
+      border-radius:13px!important;
+      padding:11px 14px!important;
+      transition:background-color .2s ease!important;
+    }
+    .stApp [data-testid="stSidebar"] [data-testid="stExpander"] summary:hover {
+      background:rgba(255,255,255,.16)!important;
+    }
+    .stApp [data-testid="stSidebar"] [data-testid="stExpander"] details[open] > summary,
+    .stApp [data-testid="stSidebar"] [data-testid="stExpander"] summary[aria-expanded="true"] {
+      background:rgba(255,255,255,.14)!important;
+      border-bottom:1px solid rgba(255,255,255,.15)!important;
+      border-bottom-left-radius:0!important;
+      border-bottom-right-radius:0!important;
+      color:#ffffff!important;
+    }
+    .stApp [data-testid="stSidebar"] [data-testid="stExpander"] summary :is(p, span, div) {
+      color:#ffffff!important;
+      -webkit-text-fill-color:#ffffff!important;
+      font-weight:700!important;
+    }
+    .stApp [data-testid="stSidebar"] [data-testid="stExpander"] summary [data-testid="stIconMaterial"],
+    .stApp [data-testid="stSidebar"] [data-testid="stExpander"] summary svg {
+      color:#d8d0ff!important;
+      fill:#d8d0ff!important;
+    }
+    .stApp [data-testid="stSidebar"] [data-testid="stExpander"] [data-testid="stExpanderDetails"] {
+      background:transparent!important;
+      border-top:1px solid rgba(255,255,255,.12)!important;
+      padding:14px 14px 16px!important;
+    }
+
+    /* Sliders and Select Sliders in sidebar */
+    .stApp [data-testid="stSidebar"] [data-testid="stSlider"] [data-testid="stThumbValue"] {
+      color:#f7f5ff!important;
+      -webkit-text-fill-color:#f7f5ff!important;
+      font-weight:700!important;
+    }
+    .stApp [data-testid="stSidebar"] [data-testid="stSlider"] [data-testid="stTickBarMin"],
+    .stApp [data-testid="stSidebar"] [data-testid="stSlider"] [data-testid="stTickBarMax"],
+    .stApp [data-testid="stSidebar"] [data-testid="stSlider"] [data-testid^="stSliderTickBar"],
+    .stApp [data-testid="stSidebar"] [data-testid="stSlider"] div[data-testid="stMarkdownContainer"] p {
+      color:#cfc8f7!important;
+      -webkit-text-fill-color:#cfc8f7!important;
+    }
+
+    /* File uploader in sidebar */
     .stApp [data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] {
       background:rgba(255,255,255,.10)!important;
-      border:1px dashed rgba(225,218,255,.5)!important;
+      border:1px dashed rgba(225,218,255,.45)!important;
       border-radius:13px!important;
     }
     .stApp [data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] button,
-    .stApp [data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] [data-testid="stBaseButton-secondary"] {
+    .stApp [data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] [data-testid^="stBaseButton"] {
       background:#7058e5!important; border:1px solid #b3a5ff!important;
       color:#ffffff!important; -webkit-text-fill-color:#ffffff!important;
       opacity:1!important; font-weight:750!important;
       border-radius:10px!important; box-shadow:0 2px 10px rgba(0,0,0,.12)!important;
     }
     .stApp [data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] button *,
-    .stApp [data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] [data-testid="stBaseButton-secondary"] * {
+    .stApp [data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] [data-testid^="stBaseButton"] * {
       color:#ffffff!important; -webkit-text-fill-color:#ffffff!important;
       fill:currentColor!important; opacity:1!important;
     }
     .stApp [data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] button:hover {
       background:#6042cb!important;border-color:#d6ceff!important;
+    }
+    .stApp [data-testid="stSidebar"] [data-testid="stFileUploaderDropzoneInstructions"] :is(span,small,p,div),
+    .stApp [data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] small {
+      color:#eeebff!important; -webkit-text-fill-color:#eeebff!important; opacity:1!important;
     }
     /* LIGHT/DARK SWITCH V3: a styled, native Streamlit button with a persistent, high-contrast track.
        Unlike the BaseWeb toggle, the pseudo-elements are stable across Streamlit versions. */
@@ -455,182 +574,6 @@ def apply_dashboard_theme(theme: str) -> None:
       font-size:16px;font-weight:800;
     }
     .batch-empty span {color:var(--text)!important;-webkit-text-fill-color:var(--text)!important;}
-    /* SIDEBAR FORM CONTRAST FIX V7.
-       A later, generic BaseWeb rule gave select/number fields the light
-       dashboard background, while the sidebar text was forced to white.
-       Re-establish a consistently DARK field background and white foreground
-       for BOTH dashboard themes. Keep labels, radio options and upload styles. */
-    .stApp {
-      --xray-sidebar-field-bg: #24204e;
-      --xray-sidebar-field-border: rgba(220, 211, 255, .32);
-      --xray-sidebar-field-text: #ffffff;
-      --xray-sidebar-field-placeholder: #ded8ff;
-      --xray-sidebar-select-bg: #f7f6fd;
-      --xray-sidebar-select-text: #211b40;
-    }
-    .stApp:has(#xray-theme-marker[data-theme="dark"]) {
-      --xray-sidebar-field-bg: #24203e;
-      --xray-sidebar-field-border: rgba(220, 211, 255, .29);
-    }
-    .stApp [data-testid="stSidebar"] [data-baseweb="input"] > div,
-    .stApp [data-testid="stSidebar"] [data-testid="stNumberInput"] [data-baseweb="input"] > div,
-    .stApp [data-testid="stSidebar"] [data-testid="stNumberInput"] > div > div {
-      background-color: var(--xray-sidebar-field-bg) !important;
-      background-image: none !important;
-      border-color: var(--xray-sidebar-field-border) !important;
-      color: var(--xray-sidebar-field-text) !important;
-      -webkit-text-fill-color: var(--xray-sidebar-field-text) !important;
-      opacity: 1 !important;
-    }
-    /* The text input itself should not paint a pale rectangle over the dark field. */
-    .stApp [data-testid="stSidebar"] [data-testid="stNumberInput"] input {
-      background: transparent !important;
-    }
-    /* Selected text in BaseWeb select and typed numerical value. */
-    .stApp [data-testid="stSidebar"] [data-testid="stNumberInput"] input {
-      color: var(--xray-sidebar-field-text) !important;
-      -webkit-text-fill-color: var(--xray-sidebar-field-text) !important;
-      opacity: 1 !important;
-    }
-    .stApp [data-testid="stSidebar"] [data-testid="stNumberInput"] input::placeholder {
-      color: var(--xray-sidebar-field-placeholder) !important;
-      -webkit-text-fill-color: var(--xray-sidebar-field-placeholder) !important;
-      opacity: 1 !important;
-    }
-    /* Dropdown chevron and +/- steppers must be legible as well. */
-    .stApp [data-testid="stSidebar"] [data-baseweb="select"] svg,
-    .stApp [data-testid="stSidebar"] [data-baseweb="select"] svg path,
-    .stApp [data-testid="stSidebar"] [data-testid="stNumberInput"] button svg,
-    .stApp [data-testid="stSidebar"] [data-testid="stNumberInput"] button svg path {
-      color: #f5f1ff !important;
-      stroke: currentColor !important;
-      opacity: 1 !important;
-    }
-    .stApp [data-testid="stSidebar"] [data-testid="stNumberInput"] button {
-      background-color: var(--xray-sidebar-field-bg) !important;
-      color: #f5f1ff !important;
-      -webkit-text-fill-color: #f5f1ff !important;
-      border-color: var(--xray-sidebar-field-border) !important;
-    }
-    .stApp [data-testid="stSidebar"] [data-testid="stNumberInput"] button:hover {
-      background-color: #433779 !important;
-    }
-    /* Slider values, select-slider values, disabled fields, and help text. */
-    .stApp [data-testid="stSidebar"] [data-testid="stSlider"] :is(p, span),
-    .stApp [data-testid="stSidebar"] [data-testid="stSelectSlider"] :is(p, span) {
-      color: #f5f1ff !important;
-      -webkit-text-fill-color: #f5f1ff !important;
-    }
-    .stApp [data-testid="stSidebar"] :is(input, button):disabled {
-      opacity: .7 !important;
-    }
-
-    /* SIDEBAR SELECTBOX CONTRAST FIX V8.
-       Actual user screenshots show white options on light select fields.
-       Fix the foreground at the source instead of depending on a dark
-       background which Streamlit/BaseWeb versions can override.
-       This scopes ONLY the select controls; radio, captions and labels
-       remain white against the purple sidebar. */
-    [data-testid="stSidebar"] [data-testid="stSelectbox"] [data-baseweb="select"],
-    [data-testid="stSidebar"] [data-testid="stSelectbox"] [data-baseweb="select"] > div,
-    [data-testid="stSidebar"] [data-testid="stSelectbox"] [role="combobox"] {
-      background:#f7f6fd!important;
-      background-color:#f7f6fd!important;
-      background-image:none!important;
-      border-color:#cbc5e8!important;
-      color:#211b40!important;
-      -webkit-text-fill-color:#211b40!important;
-      opacity:1!important;
-      border-radius:10px!important;
-    }
-    /* Higher specificity beats the earlier broad sidebar-white rule. */
-    html body [data-testid="stSidebar"] [data-testid="stSelectbox"] [data-baseweb="select"] :is(span, div, input),
-    html body [data-testid="stSidebar"] [data-testid="stSelectbox"] [role="combobox"] :is(span, div, input),
-    html body [data-testid="stSidebar"] [data-testid="stSelectbox"] [data-baseweb="select"] input::placeholder,
-    html body [data-testid="stSidebar"] [data-testid="stSelectbox"] [role="combobox"] input::placeholder {
-      color:#211b40!important;
-      -webkit-text-fill-color:#211b40!important;
-      opacity:1!important;
-    }
-    html body [data-testid="stSidebar"] [data-testid="stSelectbox"] [data-baseweb="select"] svg,
-    html body [data-testid="stSidebar"] [data-testid="stSelectbox"] [data-baseweb="select"] svg path,
-    html body [data-testid="stSidebar"] [data-testid="stSelectbox"] [role="combobox"] svg {
-      color:#211b40!important;
-      stroke:#211b40!important;
-      opacity:1!important;
-    }
-    /* Fallback for Streamlit versions that use a plain combobox wrapper. */
-    [data-testid="stSidebar"] [data-testid="stSelectbox"] [aria-haspopup="listbox"] {
-      background-color:#f7f6fd!important;
-      color:#211b40!important;
-      -webkit-text-fill-color:#211b40!important;
-    }
-
-    /* SIDEBAR OPENER FIX V5.
-       The collapsed sidebar opener can be rendered by Streamlit as:
-       (a) a wrapper with a nested button/SVG,
-       (b) the button itself with data-testid,
-       (c) a Material Icon <span>, or
-       (d) a header button identified by its accessible name.
-       Do not prefix these rules with .stApp: the opener may be portaled outside it.
-       Root-scoped variables make the colors correct in BOTH modes. */
-    :root {
-      --xray-opener-icon: #30216f;
-      --xray-opener-bg: #e5dffd;
-      --xray-opener-border: #c9bdf4;
-    }
-    html:has(#xray-theme-marker[data-theme="dark"]) {
-      --xray-opener-icon: #ffffff;
-      --xray-opener-bg: #2d2946;
-      --xray-opener-border: #554c79;
-    }
-    [data-testid="stSidebarCollapsedControl"],
-    [data-testid="stSidebarCollapsedControl"] button,
-    button[data-testid="stSidebarCollapsedControl"],
-    [data-testid="stHeader"] button[aria-label="Open sidebar"],
-    [data-testid="stHeader"] button[aria-label="Show sidebar"],
-    [data-testid="stHeader"] button[title="Open sidebar"] {
-      color:var(--xray-opener-icon)!important;
-      -webkit-text-fill-color:var(--xray-opener-icon)!important;
-      background-color:var(--xray-opener-bg)!important;
-      border:1px solid var(--xray-opener-border)!important;
-      border-radius:11px!important;
-      opacity:1!important;
-      filter:none!important;
-    }
-    [data-testid="stSidebarCollapsedControl"]:hover,
-    [data-testid="stSidebarCollapsedControl"] button:hover,
-    [data-testid="stHeader"] button[aria-label="Open sidebar"]:hover {
-      box-shadow:0 0 0 2px var(--xray-opener-border)!important;
-    }
-    /* Material Symbols and Lucide icons require styling the inner element,
-       not merely the button's inherited color. */
-    [data-testid="stSidebarCollapsedControl"] :is(span, svg, path, g, i),
-    [data-testid="stSidebarCollapsedControl"]:is(span, svg),
-    button[data-testid="stSidebarCollapsedControl"] :is(span, svg, path, g, i),
-    [data-testid="stHeader"] button[aria-label="Open sidebar"] :is(span, svg, path, g, i),
-    [data-testid="stHeader"] button[aria-label="Show sidebar"] :is(span, svg, path, g, i),
-    [data-testid="stHeader"] button[title="Open sidebar"] :is(span, svg, path, g, i) {
-      color:var(--xray-opener-icon)!important;
-      -webkit-text-fill-color:var(--xray-opener-icon)!important;
-      stroke:var(--xray-opener-icon)!important;
-      fill:var(--xray-opener-icon)!important;
-      opacity:1!important;
-      filter:none!important;
-    }
-    [data-testid="stSidebarCollapsedControl"]::before,
-    [data-testid="stSidebarCollapsedControl"]::after,
-    [data-testid="stSidebarCollapsedControl"] button::before,
-    [data-testid="stSidebarCollapsedControl"] button::after {
-      color:var(--xray-opener-icon)!important;
-      -webkit-text-fill-color:var(--xray-opener-icon)!important;
-    }
-    /* Compatibility with icon-only header buttons in older Streamlit builds. */
-    [data-testid="stHeader"] button[aria-label="Open sidebar"] svg path,
-    [data-testid="stHeader"] button[aria-label="Show sidebar"] svg path {
-      stroke:var(--xray-opener-icon)!important;
-      fill:var(--xray-opener-icon)!important;
-    }
     @media(max-width:1000px){.stats{grid-template-columns:repeat(2,minmax(0,1fr));}.hero-visual{width:135px;height:128px;}.hero-visual img{width:105px;height:105px}}
     @media(max-width:650px){.stApp .block-container{padding-top:4.75rem!important;}
       .topbar .crumb{font-size:10px;line-height:1.4;}
@@ -666,9 +609,9 @@ def dashboard_toolbar() -> None:
     title_col, theme_col = st.columns([5, 1.3], gap="medium", vertical_alignment="center")
     with title_col:
         st.markdown(
-            '<div class="topbar"><div><div class="eyebrow">XRAY CLARITY LAB / DASHBOARD</div>'
-            '<div class="crumb">Workspace &nbsp;/&nbsp; Pengolahan Citra &nbsp;/&nbsp; Komparasi Filter</div>'
-            '</div><span class="top-pill">● &nbsp; EXPERIMENTAL WORKSPACE</span></div>',
+            '<div class="topbar"><div><div class="eyebrow">XRAY CLARITY LAB</div>'
+            '<div class="crumb">Pengolahan Citra Digital &nbsp;/&nbsp; Penyaringan &amp; Evaluasi Citra X-Ray</div>'
+            '</div><span class="top-pill">● &nbsp; EVALUASI NON-KLINIS</span></div>',
             unsafe_allow_html=True,
         )
     with theme_col:
@@ -681,7 +624,7 @@ def dashboard_toolbar() -> None:
                 key="theme_mode_button",
                 help="Beralih ke mode terang" if st.session_state["dark_mode"] else "Beralih ke mode gelap",
                 on_click=flip_dashboard_theme,
-                use_container_width=True,
+                width="stretch",
             )
 
 
@@ -689,12 +632,12 @@ def dashboard_hero(ref_image: np.ndarray) -> None:
     visual = png_b64(ref_image)
     st.markdown(
         '<div class="hero"><div class="hero-copy">'
-        '<div class="hero-kicker">IMAGE ENHANCEMENT STUDIO &nbsp; / &nbsp; 2026</div>'
-        '<h1>Citra lebih jernih.<br>Analisis lebih terukur.</h1>'
-        '<div class="hero-desc">Bandingkan Median, Bilateral, dan CLAHE pada citra X-Ray berderau. '
-        'Atur parameter, geser Before–After, dan evaluasi hasil secara instan.</div>'
-        '<div class="hero-tags"><span>03 METODE</span><span>02 JENIS DERAU</span>'
-        '<span>RISET NON-KLINIS</span></div></div>'
+        '<div class="hero-kicker">PENGOLAHAN CITRA MEDIS &nbsp; / &nbsp; 2026</div>'
+        '<h1>Penyaringan Citra X-Ray.<br>Evaluasi Kualitas Terukur.</h1>'
+        '<div class="hero-desc">Bandingkan filter Median, Bilateral, dan CLAHE pada citra X-Ray berderau, '
+        'ukur fidelitas sinyal (PSNR, SSIM, MSE), serta amati pengaruhnya pada klasifikasi citra.</div>'
+        '<div class="hero-tags"><span>3 FILTER KLASIK</span><span>2 JENIS DERAU</span>'
+        '<span>PEMBELAJARAN NON-KLINIS</span></div></div>'
         f'<div class="hero-visual"><img src="data:image/png;base64,{visual}" alt="Preview citra uji"></div></div>',
         unsafe_allow_html=True,
     )
@@ -821,8 +764,7 @@ def before_after_view(before: np.ndarray, after: np.ndarray,
   .frame{position:relative;width:100%;height:383px;background:#0d0d1b;border-radius:17px;overflow:hidden;
      border:1px solid __BORDER__;user-select:none;--split:50%}
   .frame img{position:absolute;width:100%;height:100%;object-fit:contain;inset:0;pointer-events:none}
-  /* Sebelah KIRI selalu BEFORE; sebelah KANAN selalu AFTER. */
-  .frame .after{clip-path:inset(0 0 0 var(--split))}
+  .frame .after{clip-path:inset(0 calc(100% - var(--split)) 0 0)}
   .frame .line{position:absolute;top:0;bottom:0;left:var(--split);width:2px;background:#fff;
      transform:translateX(-50%);pointer-events:none;box-shadow:0 0 11px rgba(0,0,0,.3)}
   .handle{position:absolute;left:var(--split);top:50%;transform:translate(-50%,-50%);pointer-events:none;
@@ -890,7 +832,7 @@ def sidebar_controls(samples: list[Path]) -> dict | None:
         st.markdown(
             '<div class="brand-sidebar"><div class="brand-logo">XR</div>'
             '<div><div class="brand-name">clarity<span style="color:#ac9cff">lab</span></div>'
-            '<div class="brand-sub">X-RAY IMAGE STUDIO</div></div></div>',
+            '<div class="brand-sub">X-RAY IMAGE STUDIO</div></div>',
             unsafe_allow_html=True,
         )
         st.markdown('<div class="sidebar-group">01 &nbsp; / &nbsp; SUMBER CITRA</div>', unsafe_allow_html=True)
@@ -938,7 +880,8 @@ def sidebar_controls(samples: list[Path]) -> dict | None:
             ref_img = load_gray_bytes(uploaded.getvalue())
             img_name = uploaded.name
         else:
-            ref_img = load_gray_file(chosen_sample)
+            stat = chosen_sample.stat()
+            ref_img = load_gray_file(str(chosen_sample), stat.st_mtime_ns, stat.st_size)
             img_name = chosen_sample.name
     except (ValueError, FileNotFoundError) as exc:
         st.error(str(exc))
@@ -954,83 +897,19 @@ def sidebar_controls(samples: list[Path]) -> dict | None:
     }
 
 
-def comparison_statistics(before: np.ndarray, after: np.ndarray) -> tuple[float, float, int]:
-    """Measure *actual pixel differences*, without altering either image.
-
-    Returns mean absolute change (0–255), percentage of changed pixels,
-    and maximum absolute change; all metrics describe the two displayed inputs.
-    """
-    if before.shape != after.shape:
-        raise ValueError("Dimensi gambar yang dibandingkan harus sama.")
-    delta = np.abs(before.astype(np.int16) - after.astype(np.int16))
-    return float(delta.mean()), float(np.count_nonzero(delta) / delta.size * 100), int(delta.max())
-
-
 def render_visual_tab(ref, noisy, outputs, metrics_map, img_name, noise_type, theme):
-    heading("Before & After Studio", "Bandingkan citra asli, citra berderau, dan hasil filter pada posisi yang sama.", "LIVE PREVIEW")
-    # Default: original versus synthetic noise, so the noise injection is easy to verify.
-    before_options = {"Citra Asli": ref, "Citra Berderau": noisy}
-    after_options = {
-        "Citra Berderau": noisy,
-        "Citra Asli": ref,
-        **{method: outputs[method]["image"] for method in METHODS},
-    }
+    heading("Perbandingan Sebelum & Sesudah", "Geser garis tengah untuk melihat perbedaan citra secara langsung.", "VISUAL")
+    before_options = {"Citra Berderau": noisy, "Citra Asli": ref}
     controls_left, controls_right = st.columns(2)
     with controls_left:
-        before_name = st.selectbox("Bandingkan dari (kiri)", list(before_options), index=0)
+        before_name = st.selectbox("Bandingkan dari", list(before_options), index=0)
     with controls_right:
-        selected = st.selectbox("Bandingkan dengan (kanan)", list(after_options), index=0)
-
-    before_img = before_options[before_name]
-    after_img = after_options[selected]
-    mean_delta, changed_percent, max_delta = comparison_statistics(before_img, after_img)
+        selected = st.selectbox("Hasil metode", list(METHODS), index=1)
     left, right = st.columns([1.73, 1.0], gap="medium")
     with left:
-        before_after_view(before_img, after_img, before_name, selected, theme)
-        if changed_percent == 0.0:
-            if noise_type == "none" and {before_name, selected} == {"Citra Asli", "Citra Berderau"}:
-                st.info("Citra Asli dan Citra Berderau memang identik karena jenis derau dipilih 'Tanpa Derau'. Pilih Gaussian atau Salt-and-Pepper pada sidebar.")
-            else:
-                st.info("Kedua gambar yang dipilih identik (selisih piksel = 0). Coba bandingkan dua gambar yang berbeda.")
-        else:
-            st.caption(
-                f"Selisih intensitas rata-rata: **{mean_delta:.2f}/255** · "
-                f"Piksel berubah: **{changed_percent:.1f}%** · "
-                f"Selisih maksimum: **{max_delta}/255**. "
-                "Nilai dihitung dari gambar, bukan dari efek tampilan."
-            )
-        with st.expander("🔎 Lihat peta perbedaan piksel (diperjelas ×4)", expanded=False):
-            delta = np.abs(before_img.astype(np.int16) - after_img.astype(np.int16))
-            diff_map = np.clip(delta * 4, 0, 255).astype(np.uint8)
-            st.image(diff_map, caption="Selisih absolut antara dua gambar, diperkuat 4× untuk VISUALISASI saja; citra dan metrik asli tidak diubah.", use_container_width=True)
-            if mean_delta < 3 and changed_percent > 0:
-                st.caption("Perbedaan memang sangat tipis pada skala tampilan normal; lihat peta selisih untuk mengamati perubahannya.")
+        before_after_view(before_options[before_name], outputs[selected]["image"], before_name, selected, theme)
     with right:
-        if selected in METHODS:
-            selected_metrics_panel(selected, metrics_map, noise_type)
-        else:
-            # The unfiltered input is not a filtering method; show its own metrics.
-            values = metrics_map["Citra Berderau"] if selected == "Citra Berderau" else None
-            if values is None:
-                st.markdown(
-                    '<div class="detail-panel"><div class="detail-eyebrow">CITRA REFERENSI</div>'
-                    '<div class="detail-title">Citra Asli</div>'
-                    '<div class="detail-copy">Gambar asli merupakan acuan evaluasi, bukan hasil pemfilteran. '
-                    'Metrik PSNR/SSIM terhadap dirinya sendiri tidak berguna untuk membandingkan filter.</div></div>',
-                    unsafe_allow_html=True,
-                )
-            else:
-                st.markdown(
-                    '<div class="detail-panel"><div class="detail-eyebrow">SEBELUM FILTER</div>'
-                    '<div class="detail-title">Citra Berderau</div>'
-                    '<div class="detail-copy">Gangguan sintetis hasil injeksi. Gunakan opsi Median, '
-                    'Bilateral, atau CLAHE di menu kanan untuk melihat perubahan dan metrik hasil pemrosesan.</div>'
-                    '<div class="metric-pair">'
-                    f'<div class="metric-mini"><span>PSNR</span><b>{metric_string(values["PSNR (dB)"])} dB</b></div>'
-                    f'<div class="metric-mini"><span>SSIM</span><b>{metric_string(values["SSIM"], 4)}</b></div>'
-                    f'<div class="metric-mini"><span>MSE</span><b>{metric_string(values["MSE"])}</b></div>'
-                    '</div></div>', unsafe_allow_html=True,
-                )
+        selected_metrics_panel(selected, metrics_map, noise_type)
     heading("Galeri Hasil Pemrosesan", "Lima visual disusun agar perubahan tekstur dan kontras mudah dibandingkan.")
     gallery = [
         ("Citra Asli", ref), ("Citra Berderau", noisy),
@@ -1040,7 +919,7 @@ def render_visual_tab(ref, noisy, outputs, metrics_map, img_name, noise_type, th
     for col, (title, img) in zip(cols, gallery):
         with col:
             st.markdown(f'<div class="gallery-label">{safe_label(title)}</div>', unsafe_allow_html=True)
-            st.image(img, use_container_width=True, clamp=True)
+            st.image(img, width="stretch", clamp=True)
     st.download_button("↓ Unduh kolase perbandingan (PNG)",
                        cached_comparison_image(ref, noisy, outputs, metrics_map, theme),
                        file_name=f"hasil_{Path(img_name).stem}_{noise_type}.png",
@@ -1048,14 +927,14 @@ def render_visual_tab(ref, noisy, outputs, metrics_map, img_name, noise_type, th
 
 
 def render_metrics_tab(df, img_name, noise_type, theme):
-    heading("Performance Analytics", "PSNR, SSIM, MSE, dan waktu pemrosesan dari seluruh metode.", "AUTO EVALUATION")
+    heading("Metrik Kualitas Citra & Kecepatan", "Nilai PSNR, SSIM, MSE, serta waktu pemrosesan untuk setiap metode.", "EVALUASI")
     st.markdown('<div class="note-strip">PSNR dan SSIM lebih tinggi biasanya menunjukkan kesamaan lebih besar dengan '
                 'citra referensi. MSE dan waktu proses lebih rendah umumnya lebih baik. '
                 'CLAHE berfokus pada kontras lokal, sehingga skornya perlu ditafsirkan sesuai tujuan.</div>',
                 unsafe_allow_html=True)
-    st.dataframe(df, use_container_width=True, hide_index=True)
+    st.dataframe(df, width="stretch", hide_index=True)
     chart_png = cached_metrics_image(df, theme)
-    st.image(chart_png, use_container_width=True)
+    st.image(chart_png, width="stretch")
     c1, c2 = st.columns(2)
     with c1:
         st.download_button("↓ Ekspor data metrik (CSV)", data=df.to_csv(index=False).encode("utf-8"),
@@ -1066,9 +945,9 @@ def render_metrics_tab(df, img_name, noise_type, theme):
 
 
 def render_histogram_tab(ref, noisy, outputs, img_name, noise_type, theme):
-    heading("Histogram Explorer", "Amati persebaran intensitas 0–255 dari citra asli dan setiap hasil filter.", "PIXEL DISTRIBUTION")
+    heading("Sebaran Intensitas Piksel (Histogram)", "Amati perubahan distribusi derajat keabuan (0–255) sebelum dan sesudah difilter.", "HISTOGRAM")
     chart_png = cached_histogram_image(ref, noisy, outputs, theme)
-    st.image(chart_png, use_container_width=True)
+    st.image(chart_png, width="stretch")
     st.download_button("↓ Unduh histogram (PNG)", chart_png,
                        file_name=f"histogram_{Path(img_name).stem}_{noise_type}.png", mime="image/png")
     st.markdown('<div class="note-strip">Histogram menunjukkan distribusi intensitas, bukan informasi diagnostik. '
@@ -1077,7 +956,7 @@ def render_histogram_tab(ref, noisy, outputs, img_name, noise_type, theme):
 
 
 def render_batch_tab(cfg, theme):
-    heading("Batch Evaluation", "Uji beberapa citra dengan parameter dan random seed yang sama.", "MULTI-IMAGE")
+    heading("Evaluasi Banyak Citra Sekaligus", "Uji beberapa berkas citra dengan parameter dan random seed yang sama.", "UJI BATCH")
     st.markdown('<div class="note-strip">Setiap citra asli diperlakukan sebagai referensi sebelum penambahan '
                 'derau sintetis. Rata-rata dan standar deviasi ditampilkan per metode. '
                 'Nama dan asal dataset harus didokumentasikan secara terpisah.</div>', unsafe_allow_html=True)
@@ -1129,9 +1008,9 @@ def render_batch_tab(cfg, theme):
     summary.columns = [f"{column}_{stat}" for column, stat in summary.columns]
     summary = summary.fillna({col: 0 for col in summary.columns if col.endswith("_std")}).round(4).reset_index()
     st.success(f"Berhasil mengevaluasi {detail['Citra'].nunique()} citra.")
-    st.dataframe(summary, use_container_width=True, hide_index=True)
+    st.dataframe(summary, width="stretch", hide_index=True)
     with st.expander("Lihat hasil untuk setiap citra"):
-        st.dataframe(detail, use_container_width=True, hide_index=True)
+        st.dataframe(detail, width="stretch", hide_index=True)
     d1, d2 = st.columns(2)
     with d1:
         st.download_button("↓ Unduh ringkasan batch (CSV)", summary.to_csv(index=False).encode("utf-8"),
@@ -1181,8 +1060,249 @@ def cached_histogram_image(ref, noisy, outputs, theme: str) -> bytes:
         plt.close(fig)
 
 
+
+
+@st.cache_resource(show_spinner=False)
+def load_ai_detector(model_bytes: bytes | None = None) -> XRayGradCAMDetector:
+    return XRayGradCAMDetector(model_bytes=model_bytes)
+
+
+def make_comparison_3panel_png(panels: list[tuple[str, dict, str]], theme: str = "light") -> bytes:
+    p = PALETTES[theme]
+    fig, axes = plt.subplots(1, len(panels), figsize=(15.5, 4.9), dpi=140, facecolor=p["chart"])
+    for ax, (title, res, sub) in zip(axes, panels):
+        ax.imshow(res["overlay"])
+        ax.axis("off")
+        ax.set_title(
+            f"{title}\n{res['label']} ({res['confidence']:.1f}%)\n{sub}",
+            fontsize=9.5,
+            fontweight="bold",
+            color=p["text"],
+            pad=8,
+        )
+    fig.tight_layout(pad=1.0)
+    try:
+        return fig_to_bytes(fig)
+    finally:
+        plt.close(fig)
+
+
+def render_autoscan_tab(ref, img_name, seed, theme):
+    heading(
+        "Analisis Kualitas Otomatis & Pemetaan Fokus",
+        "Unggah foto rontgen dada untuk mendeteksi kondisi derau, menerapkan filter paling sesuai, dan melihat area fokus model klasifikasi.",
+        "ANALISIS OTOMATIS",
+    )
+
+    c_up, c_mode, c_alpha = st.columns([1.45, 1.25, 0.95], gap="medium")
+    with c_up:
+        quick_upload = st.file_uploader(
+            "Unggah foto rontgen dada (PNG/JPG)",
+            type=["png", "jpg", "jpeg"],
+            key="autoscan_quick_upload",
+        )
+    with c_mode:
+        mode_label = st.radio(
+            "Mode tampilan visual",
+            ["Kotak + Peta Warna", "Kotak Fokus", "Peta Warna Saja"],
+            horizontal=True,
+            key="autoscan_view_mode",
+        )
+    with c_alpha:
+        alpha = st.slider(
+            "Transparansi peta warna",
+            min_value=0.15,
+            max_value=0.70,
+            value=0.38,
+            step=0.05,
+            key="autoscan_alpha",
+        )
+
+    view_map = {"Kotak + Peta Warna": "both", "Kotak Fokus": "bbox", "Peta Warna Saja": "heatmap"}
+    view_mode = view_map[mode_label]
+
+    active_img = ref
+    active_name = img_name
+    if quick_upload is not None:
+        try:
+            active_img = load_gray_bytes(quick_upload.getvalue())
+            active_name = quick_upload.name
+        except ValueError as exc:
+            st.error(str(exc))
+            return
+
+    detector = load_ai_detector(None)
+    auto_res = auto_enhance_image(active_img)
+    pred = detector.predict(auto_res["enhanced_image"], alpha=alpha, view_mode=view_mode)
+
+    is_alert = "PNEUMONIA" in pred["label"].upper() or "KEPADATAN" in pred["label"].upper()
+    badge_bg = "#c2410c" if is_alert else "#047857"
+
+    left_stage, right_stage = st.columns([1.25, 1.0], gap="large")
+    with left_stage:
+        st.image(pred["overlay"], width="stretch", clamp=True)
+        st.caption(
+            f"Citra aktif: **{active_name}** ({active_img.shape[1]}×{active_img.shape[0]} px) · "
+            f"{'MobileNetV2 + Grad-CAM' if pred['mode'] == 'cnn_gradcam' else 'Pemetaan Intensitas Klasik'}"
+        )
+
+    with right_stage:
+        st.markdown(
+            f'<div style="background:{badge_bg};color:#ffffff;padding:18px 20px;border-radius:14px;'
+            f'margin-bottom:14px;box-shadow:0 6px 20px rgba(0,0,0,0.12);">'
+            f'<div style="font-size:11px;letter-spacing:1px;font-weight:700;opacity:0.9;">HASIL KLASIFIKASI CITRA (NON-KLINIS)</div>'
+            f'<div style="font-size:25px;font-weight:800;margin-top:4px;line-height:1.15;">{safe_label(pred["label"])}</div>'
+            f'<div style="font-size:14px;margin-top:6px;opacity:0.95;">Skor Keyakinan: <b>{pred["confidence"]:.1f}%</b> · Waktu Proses {pred["elapsed_ms"]:.1f} ms</div>'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
+
+        st.markdown("**Distribusi Probabilitas:**")
+        for cls_name, pct in pred["probs"].items():
+            st.progress(min(max(int(round(pct)), 0), 100), text=f"{cls_name}: {pct:.1f}%")
+
+        st.markdown(
+            f'<div class="note-strip" style="margin-top:14px;">'
+            f'<b>Kondisi Citra Terbaca:</b> {safe_label(auto_res["condition"])}<br>'
+            f'<b>Filter Otomatis Diterapkan:</b> {safe_label(auto_res["recommended_filter"])} ({auto_res["filter_ms"]:.2f} ms)<br>'
+            f'<b>Penjelasan Ringkas:</b> {safe_label(auto_res["reason"])}'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
+
+        if detector.mode == "cnn_gradcam":
+            st.success(detector.status_message)
+        else:
+            st.info(detector.status_message)
+
+    st.markdown("---")
+    heading(
+        "Simulasi Gangguan Derau & Pemulihan Otomatis",
+        "Uji langsung bagaimana derau menurunkan kualitas gambar serta keyakinan model, lalu lihat pemulihannya setelah difilter.",
+        "UJI KETAHANAN",
+    )
+    sim_col1, sim_col2 = st.columns([1.2, 1.0], gap="medium")
+    with sim_col1:
+        attack_choice = st.radio(
+            "Jenis gangguan yang diujikan:",
+            ["Salt-and-Pepper (5%)", "Gaussian (sigma = 20)"],
+            horizontal=True,
+            key="autoscan_attack_choice",
+        )
+    with sim_col2:
+        run_sim = st.button("▶ Jalankan Simulasi Pemulihan", type="primary", width="stretch", key="btn_run_sim")
+
+    if run_sim:
+        st.session_state["autoscan_sim_active"] = True
+
+    if st.session_state.get("autoscan_sim_active", False):
+        if "Salt-and-Pepper" in attack_choice:
+            n_type, n_lvl, atk_lbl = "salt_pepper", 0.05, "Salt-and-Pepper 5%"
+        else:
+            n_type, n_lvl, atk_lbl = "gaussian", 20.0, "Gaussian (σ=20)"
+
+        noisy_img = apply_noise(active_img, noise_type=n_type, intensity=n_lvl, seed=int(seed))
+        recovered_info = auto_enhance_image(noisy_img)
+        recovered_img = recovered_info["enhanced_image"]
+
+        m_noisy = evaluate_enhancement(active_img, noisy_img, 0.0)
+        m_recov = evaluate_enhancement(active_img, recovered_img, recovered_info["filter_ms"])
+
+        pred_clean = detector.predict(active_img, alpha=alpha, view_mode=view_mode)
+        pred_noisy = detector.predict(noisy_img, alpha=alpha, view_mode=view_mode)
+        pred_recov = detector.predict(recovered_img, alpha=alpha, view_mode=view_mode)
+
+        p1, p2, p3 = st.columns(3, gap="medium")
+        panels = [
+            ("1. Citra Asli (Acuan)", pred_clean, "Tanpa gangguan"),
+            (f"2. Setelah Derau ({atk_lbl})", pred_noisy, f"PSNR {m_noisy['PSNR (dB)']:.2f} dB · SSIM {m_noisy['SSIM']:.3f}"),
+            (f"3. Hasil Pemulihan ({recovered_info['recommended_filter']})", pred_recov, f"PSNR {m_recov['PSNR (dB)']:.2f} dB · SSIM {m_recov['SSIM']:.3f}"),
+        ]
+        for col, (title, res, sub) in zip([p1, p2, p3], panels):
+            with col:
+                st.markdown(f'<div class="gallery-label">{safe_label(title)}</div>', unsafe_allow_html=True)
+                st.image(res["overlay"], width="stretch", clamp=True)
+                st.caption(f"**{res['label']}** ({res['confidence']:.1f}%) — {sub}")
+
+        st.download_button(
+            "↓ Unduh Hasil Perbandingan 3 Tahap (PNG)",
+            data=make_comparison_3panel_png(panels, theme),
+            file_name=f"pemulihan_{Path(active_name).stem}_{n_type}.png",
+            mime="image/png",
+            key="download_demo_3panel",
+        )
+
+    eval_csv = Path(__file__).resolve().parent / "results" / "ai_evaluation_summary.csv"
+    eval_cm = Path(__file__).resolve().parent / "results" / "ai_confusion_matrices.png"
+    if eval_csv.exists():
+        with st.expander("Ringkasan Evaluasi pada Dataset Uji Publik (Accuracy, Precision, Recall, F1 & Confusion Matrix)"):
+            st.dataframe(pd.read_csv(eval_csv), width="stretch", hide_index=True)
+            if eval_cm.exists():
+                st.image(str(eval_cm), width="stretch")
+
+    st.markdown(
+        '<div class="note-strip">Batasan penggunaan: Keluaran klasifikasi, kotak fokus, dan peta warna Grad-CAM '
+        'disediakan khusus untuk kajian teknis kualitas citra dan pembelajaran, bukan sebagai alat diagnosis medis.</div>',
+        unsafe_allow_html=True,
+    )
+
+
+def render_guide_tab():
+    heading(
+        "Panduan Penggunaan & Kamus Istilah",
+        "Penjelasan singkat dengan bahasa sehari-hari agar alur pengolahan citra mudah diikuti oleh siapa saja.",
+        "PANDUAN",
+    )
+
+    c1, c2, c3 = st.columns(3, gap="medium")
+    with c1:
+        st.markdown(
+            '<div class="note-strip"><b>Langkah 1 — Pilih atau Unggah Citra</b><br>'
+            'Gunakan foto rontgen dada bawaan atau unggah berkas PNG/JPG Anda sendiri. '
+            'Citra otomatis diubah ke format keabuan (grayscale 8-bit, rentang 0–255).</div>',
+            unsafe_allow_html=True,
+        )
+    with c2:
+        st.markdown(
+            '<div class="note-strip"><b>Langkah 2 — Amati Analisis & Simulasi</b><br>'
+            'Pada tab <b>Analisis Otomatis</b>, sistem menilai apakah citra bersih atau berderau, '
+            'memilih filter yang sesuai, lalu menampilkan peta fokus Grad-CAM.</div>',
+            unsafe_allow_html=True,
+        )
+    with c3:
+        st.markdown(
+            '<div class="note-strip"><b>Langkah 3 — Eksplorasi Parameter Manual</b><br>'
+            'Buka tab <b>Perbandingan Filter</b>, <b>Metrik &amp; Grafik</b>, dan <b>Histogram</b> '
+            'untuk mengubah slider parameter di sidebar dan mengunduh hasil uji (PNG/CSV).</div>',
+            unsafe_allow_html=True,
+        )
+
+    st.markdown("### Kamus Istilah Ringkas")
+    glossary = pd.DataFrame([
+        ("Derau Gaussian (sigma)", "Gangguan berupa bintik halus merata seperti pasir. Makin besar nilai sigma, makin kabur/berpasir gambarnya."),
+        ("Derau Salt-and-Pepper", "Gangguan berupa titik putih pekat (255) dan hitam pekat (0) yang muncul acak pada persentase piksel tertentu."),
+        ("Random Seed (42)", "Kunci acak agar pola derau yang dihasilkan selalu sama persis setiap pengujian diulang sehingga perbandingan tetap adil."),
+        ("Median Filter (ksize)", "Mengambil nilai tengah dalam kotak piksel (misal 5×5). Sangat efektif membuang titik hitam-putih Salt-and-Pepper."),
+        ("Bilateral Filter (d, sigma)", "Menghaluskan area berderau berdasarkan kedekatan jarak dan kemiripan warna sekaligus, sehingga tepi tulang tetap tajam."),
+        ("CLAHE (clipLimit, grid)", "Memperbaiki kontras secara lokal per petak gambar. Cocok untuk citra pudar/kontras rendah, namun bukan peredam derau utama."),
+        ("PSNR (dB)", "Mengukur kebersihan sinyal citra hasil terhadap citra asli. Semakin tinggi nilainya (misal >30 dB), semakin baik."),
+        ("SSIM (0 sampai 1)", "Mengukur kemiripan struktur, tepi, dan terang-gelap menurut mata manusia. Semakin mendekati 1,0 semakin mirip citra asli."),
+        ("MSE", "Rata-rata kuadrat kesalahan nilai piksel terhadap citra asli. Semakin kecil (mendekati 0), semakin sedikit kesalahannya."),
+        ("Grad-CAM & Kotak Fokus", "Peta warna yang menunjukkan bagian mana dari citra yang paling memengaruhi keputusan model klasifikasi MobileNetV2."),
+    ], columns=["Istilah / Parameter", "Penjelasan Sederhana"])
+    st.dataframe(glossary, width="stretch", hide_index=True)
+
+    st.markdown("### Ringkasan Pemilihan Filter")
+    cheat = pd.DataFrame([
+        ("Bintik hitam-putih tajam (Salt-and-Pepper)", "Median Filter", "Nilai tengah otomatis menyingkirkan piksel ekstrem 0 dan 255."),
+        ("Bintik pasir halus merata (Gaussian)", "Bilateral Filter", "Menghaluskan derau tanpa mengaburkan batas struktur tulang."),
+        ("Gambar pudar / kontras rendah (tanpa derau berat)", "CLAHE", "Memperjelas detail gelap-terang secara adaptif di tiap petak lokal."),
+    ], columns=["Kondisi Citra", "Filter yang Disarankan", "Alasan Singkat"])
+    st.dataframe(cheat, width="stretch", hide_index=True)
+
+
 def main():
-    st.set_page_config(page_title="XRay Clarity Lab | Image Studio", page_icon="🔬",
+    st.set_page_config(page_title="XRay Clarity Lab | Pengolahan Citra Digital", page_icon="🔬",
                        layout="wide", initial_sidebar_state="expanded")
     if "dark_mode" not in st.session_state:
         st.session_state["dark_mode"] = False
@@ -1193,8 +1313,8 @@ def main():
 
     dashboard_toolbar()
     if cfg is None:
-        heading("Mulai dari citra X-Ray", "Unggah citra PNG/JPG melalui sidebar untuk membuka dashboard analisis.")
-        st.info("Belum ada citra yang dipilih. Kamu juga dapat menggunakan Citra Contoh dari sidebar.")
+        heading("Mulai dari Citra X-Ray", "Unggah citra PNG/JPG melalui sidebar untuk memulai analisis.")
+        st.info("Belum ada citra yang dipilih. Anda juga dapat memilih citra contoh dari panel sebelah kiri.")
         return
 
     ref = cfg["ref"]
@@ -1204,9 +1324,16 @@ def main():
     )
     dashboard_hero(ref)
     render_stats(ref, cfg["img_name"], df, theme)
-    tab_v, tab_m, tab_h, tab_b = st.tabs([
-        "◈  Visual Studio", "▥  Metrik & Grafik", "⌁  Histogram", "▦  Batch Uji",
+    tab_auto, tab_v, tab_m, tab_h, tab_b, tab_g = st.tabs([
+        "◎  Analisis Otomatis",
+        "◈  Perbandingan Filter",
+        "▥  Metrik & Grafik",
+        "⌁  Histogram",
+        "▦  Uji Banyak Citra",
+        "ⓘ  Panduan & Istilah",
     ])
+    with tab_auto:
+        render_autoscan_tab(ref, cfg["img_name"], cfg["seed"], theme)
     with tab_v:
         render_visual_tab(ref, noisy, outputs, metrics, cfg["img_name"], cfg["noise_type"], theme)
     with tab_m:
@@ -1215,8 +1342,10 @@ def main():
         render_histogram_tab(ref, noisy, outputs, cfg["img_name"], cfg["noise_type"], theme)
     with tab_b:
         render_batch_tab(cfg, theme)
-    st.markdown('<div class="small-foot">XRAY CLARITY LAB &nbsp;·&nbsp; Tugas Pengolahan Citra Digital'
-                ' &nbsp;·&nbsp; Untuk penelitian non-klinis / pembelajaran</div>', unsafe_allow_html=True)
+    with tab_g:
+        render_guide_tab()
+    st.markdown('<div class="small-foot">XRAY CLARITY LAB &nbsp;·&nbsp; Proyek Akhir Pengolahan Citra Digital'
+                ' &nbsp;·&nbsp; Evaluasi Teknis Non-Klinis</div>', unsafe_allow_html=True)
 
 
 if __name__ == "__main__":

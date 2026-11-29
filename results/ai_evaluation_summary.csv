@@ -1,0 +1,10 @@
+Kondisi Uji,Accuracy,Precision,Recall,F1-Score
+Citra Asli (Tanpa Derau),0.82,0.74,0.9867,0.8457
+Gaussian (sigma=20) - Berderau,0.78,0.6944,1.0,0.8197
+Gaussian (sigma=20) - Median,0.7667,0.6818,1.0,0.8108
+Gaussian (sigma=20) - Bilateral,0.75,0.6667,1.0,0.8
+Gaussian (sigma=20) - CLAHE,0.6533,0.5906,1.0,0.7426
+Salt-and-Pepper (5%) - Berderau,0.7233,0.6438,1.0,0.7833
+Salt-and-Pepper (5%) - Median,0.82,0.7376,0.9933,0.8466
+Salt-and-Pepper (5%) - Bilateral,0.74,0.6579,1.0,0.7937
+Salt-and-Pepper (5%) - CLAHE,0.6433,0.5837,1.0,0.7371

@@ -1,23 +1,44 @@
+"""Modul evaluasi kuantitatif kualitas citra: MSE, PSNR, dan SSIM.
+
+Seluruh metrik di bawah termasuk kategori Full-Reference Image Quality Assessment
+(FR-IQA), artinya citra hasil pemrosesan selalu dibandingkan terhadap citra acuan
+(ground truth) yang berukuran dan berformat sama.
+"""
+
 import cv2
 import numpy as np
 
 
 def _validate_pair(ref, target):
-    if not isinstance(ref, np.ndarray) or not isinstance(target, np.ndarray):
-        raise TypeError("Citra referensi dan hasil harus berupa numpy.ndarray.")
-    if ref.dtype != np.uint8 or target.dtype != np.uint8 or ref.ndim != 2 or target.ndim != 2:
-        raise ValueError("Citra harus berupa grayscale 8-bit.")
-    if ref.shape != target.shape or min(ref.shape, default=0) < 1:
-        raise ValueError("Citra referensi dan hasil harus memiliki dimensi sama dan tidak kosong.")
+    """Memastikan citra acuan dan citra uji valid serta memiliki dimensi identik."""
+    for name, img in (("ref", ref), ("target", target)):
+        if not isinstance(img, np.ndarray):
+            raise TypeError(f"Citra {name} harus berupa numpy.ndarray.")
+        if img.dtype != np.uint8 or img.ndim != 2 or min(img.shape, default=0) < 1:
+            raise ValueError(f"Citra {name} harus berupa grayscale 8-bit dengan dimensi tidak kosong.")
+    if ref.shape != target.shape:
+        raise ValueError(f"Ukuran citra tidak sama: {ref.shape} vs {target.shape}.")
 
 
 def compute_mse(ref, target):
+    """Menghitung Mean Squared Error (MSE).
+
+    Rumus: MSE = (1 / (M * N)) * sum((I_ref - I_target)^2)
+    Arti teknis: rata-rata kuadrat selisih intensitas piksel. Nilai mendekati 0
+    menunjukkan kesalahan rekonstruksi yang semakin kecil.
+    """
     _validate_pair(ref, target)
-    diff = cv2.absdiff(ref, target).astype(np.float32)
-    return float(np.mean(diff * diff))
+    diff = ref.astype(np.float64) - target.astype(np.float64)
+    return float(np.mean(diff ** 2))
 
 
 def compute_psnr(ref, target, max_val=255.0):
+    """Menghitung Peak Signal-to-Noise Ratio (PSNR) dalam satuan desibel (dB).
+
+    Rumus: PSNR = 10 * log10(MAX^2 / MSE), dengan MAX = 255 untuk citra 8-bit.
+    Arti teknis: mengukur fidelitas sinyal hasil penyaringan dalam skala logaritmik.
+    Semakin tinggi nilai dB, semakin dekat citra hasil terhadap citra acuan.
+    """
     mse = compute_mse(ref, target)
     if mse == 0.0:
         return float("inf")
@@ -25,8 +46,19 @@ def compute_psnr(ref, target, max_val=255.0):
 
 
 def compute_ssim(ref, target, data_range=255.0):
+    """Menghitung Structural Similarity Index (SSIM) pada rentang 0 sampai 1.
+
+    Prinsip algoritma (Wang dkk., 2004):
+    - Menggeser jendela Gaussian 11x11 (sigma = 1.5) untuk membandingkan tiga aspek
+      yang lebih sesuai dengan persepsi mata manusia:
+      1. Luminansi (rata-rata intensitas lokal mu1, mu2)
+      2. Kontras (variansi lokal sigma1^2, sigma2^2)
+      3. Struktur tepi (kovariansi lokal sigma12)
+    - Konstanta stabilisasi C1 = (0.01 * L)^2 dan C2 = (0.03 * L)^2 mencegah
+      pembagian mendekati nol pada area yang sangat datar.
+    - Nilai mendekati 1.0 berarti struktur visual citra hampir identik dengan acuan.
+    """
     _validate_pair(ref, target)
-    # Perhitungan SSIM dengan window Gaussian 11x11 (sigma=1.5)
     img1 = ref.astype(np.float64)
     img2 = target.astype(np.float64)
 
@@ -50,6 +82,7 @@ def compute_ssim(ref, target, data_range=255.0):
 
 
 def evaluate_enhancement(ref, processed, elapsed_ms=0.0):
+    """Menggabungkan seluruh metrik evaluasi kualitas citra dan waktu pemrosesan."""
     return {
         "PSNR (dB)": round(compute_psnr(ref, processed), 4),
         "SSIM": round(compute_ssim(ref, processed), 4),
