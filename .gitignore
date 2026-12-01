@@ -8,3 +8,11 @@ env/
 Thumbs.db
 .ipynb_checkpoints/
 .streamlit/secrets.toml
+# Private patient/data exports and reproducible generated temporary files
+*.dcm
+*.dicom
+data/private/
+data/raw/
+outputs/
+.pytest_cache/
+.coverage

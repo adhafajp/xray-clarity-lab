@@ -2,7 +2,9 @@
 
 Dirancang agar mudah dijalankan di Google Colab (GPU T4) maupun lokal.
 Dataset yang direkomendasikan:
-  Chest X-Ray Images (Pneumonia) — Paul Mooney (Kaggle, lisensi CC BY 4.0)
+  Chest X-Ray Images (Pneumonia) — Paul Mooney (Kaggle).
+  Verifikasi ketentuan lisensi, akses, patient leakage dan persyaratan atribusi
+  pada halaman resmi SEBELUM digunakan; jangan menganggap otomatis CC BY 4.0.
 """
 
 from __future__ import annotations

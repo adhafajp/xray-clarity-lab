@@ -1,0 +1,91 @@
+Skenario,Citra,Metode,Pengulangan,Waktu (ms)
+Gaussian (sigma=20),sample_xray_local_opacity.png,Median Filter,1,0.326353
+Gaussian (sigma=20),sample_xray_local_opacity.png,Median Filter,2,0.345973
+Gaussian (sigma=20),sample_xray_local_opacity.png,Median Filter,3,0.307544
+Gaussian (sigma=20),sample_xray_local_opacity.png,Median Filter,4,0.323148
+Gaussian (sigma=20),sample_xray_local_opacity.png,Median Filter,5,0.307655
+Gaussian (sigma=20),sample_xray_local_opacity.png,Bilateral Filter,1,2.853892
+Gaussian (sigma=20),sample_xray_local_opacity.png,Bilateral Filter,2,2.817277
+Gaussian (sigma=20),sample_xray_local_opacity.png,Bilateral Filter,3,2.815875
+Gaussian (sigma=20),sample_xray_local_opacity.png,Bilateral Filter,4,2.839
+Gaussian (sigma=20),sample_xray_local_opacity.png,Bilateral Filter,5,2.842194
+Gaussian (sigma=20),sample_xray_local_opacity.png,CLAHE,1,0.299092
+Gaussian (sigma=20),sample_xray_local_opacity.png,CLAHE,2,0.314124
+Gaussian (sigma=20),sample_xray_local_opacity.png,CLAHE,3,0.50946
+Gaussian (sigma=20),sample_xray_local_opacity.png,CLAHE,4,0.305381
+Gaussian (sigma=20),sample_xray_local_opacity.png,CLAHE,5,0.301406
+Gaussian (sigma=20),sample_xray_low_contrast.png,Median Filter,1,0.308516
+Gaussian (sigma=20),sample_xray_low_contrast.png,Median Filter,2,0.329568
+Gaussian (sigma=20),sample_xray_low_contrast.png,Median Filter,3,0.343859
+Gaussian (sigma=20),sample_xray_low_contrast.png,Median Filter,4,0.309948
+Gaussian (sigma=20),sample_xray_low_contrast.png,Median Filter,5,0.400886
+Gaussian (sigma=20),sample_xray_low_contrast.png,Bilateral Filter,1,2.836055
+Gaussian (sigma=20),sample_xray_low_contrast.png,Bilateral Filter,2,2.8454
+Gaussian (sigma=20),sample_xray_low_contrast.png,Bilateral Filter,3,2.847473
+Gaussian (sigma=20),sample_xray_low_contrast.png,Bilateral Filter,4,2.821733
+Gaussian (sigma=20),sample_xray_low_contrast.png,Bilateral Filter,5,2.854403
+Gaussian (sigma=20),sample_xray_low_contrast.png,CLAHE,1,0.358582
+Gaussian (sigma=20),sample_xray_low_contrast.png,CLAHE,2,0.301115
+Gaussian (sigma=20),sample_xray_low_contrast.png,CLAHE,3,0.295056
+Gaussian (sigma=20),sample_xray_low_contrast.png,CLAHE,4,0.293534
+Gaussian (sigma=20),sample_xray_low_contrast.png,CLAHE,5,0.318441
+Gaussian (sigma=20),sample_xray_normal_contrast.png,Median Filter,1,0.306904
+Gaussian (sigma=20),sample_xray_normal_contrast.png,Median Filter,2,0.392203
+Gaussian (sigma=20),sample_xray_normal_contrast.png,Median Filter,3,0.340344
+Gaussian (sigma=20),sample_xray_normal_contrast.png,Median Filter,4,0.309067
+Gaussian (sigma=20),sample_xray_normal_contrast.png,Median Filter,5,0.35753
+Gaussian (sigma=20),sample_xray_normal_contrast.png,Bilateral Filter,1,2.84599
+Gaussian (sigma=20),sample_xray_normal_contrast.png,Bilateral Filter,2,2.82581
+Gaussian (sigma=20),sample_xray_normal_contrast.png,Bilateral Filter,3,2.854192
+Gaussian (sigma=20),sample_xray_normal_contrast.png,Bilateral Filter,4,2.816866
+Gaussian (sigma=20),sample_xray_normal_contrast.png,Bilateral Filter,5,2.839681
+Gaussian (sigma=20),sample_xray_normal_contrast.png,CLAHE,1,0.372643
+Gaussian (sigma=20),sample_xray_normal_contrast.png,CLAHE,2,0.298842
+Gaussian (sigma=20),sample_xray_normal_contrast.png,CLAHE,3,3.684347
+Gaussian (sigma=20),sample_xray_normal_contrast.png,CLAHE,4,0.349378
+Gaussian (sigma=20),sample_xray_normal_contrast.png,CLAHE,5,0.299652
+Salt-and-Pepper (5%),sample_xray_local_opacity.png,Median Filter,1,0.307805
+Salt-and-Pepper (5%),sample_xray_local_opacity.png,Median Filter,2,0.328716
+Salt-and-Pepper (5%),sample_xray_local_opacity.png,Median Filter,3,0.308225
+Salt-and-Pepper (5%),sample_xray_local_opacity.png,Median Filter,4,0.308726
+Salt-and-Pepper (5%),sample_xray_local_opacity.png,Median Filter,5,0.323659
+Salt-and-Pepper (5%),sample_xray_local_opacity.png,Bilateral Filter,1,2.819891
+Salt-and-Pepper (5%),sample_xray_local_opacity.png,Bilateral Filter,2,2.816205
+Salt-and-Pepper (5%),sample_xray_local_opacity.png,Bilateral Filter,3,2.834443
+Salt-and-Pepper (5%),sample_xray_local_opacity.png,Bilateral Filter,4,2.841113
+Salt-and-Pepper (5%),sample_xray_local_opacity.png,Bilateral Filter,5,2.818299
+Salt-and-Pepper (5%),sample_xray_local_opacity.png,CLAHE,1,0.360495
+Salt-and-Pepper (5%),sample_xray_local_opacity.png,CLAHE,2,0.344641
+Salt-and-Pepper (5%),sample_xray_local_opacity.png,CLAHE,3,0.342127
+Salt-and-Pepper (5%),sample_xray_local_opacity.png,CLAHE,4,0.359163
+Salt-and-Pepper (5%),sample_xray_local_opacity.png,CLAHE,5,0.347735
+Salt-and-Pepper (5%),sample_xray_low_contrast.png,Median Filter,1,0.308176
+Salt-and-Pepper (5%),sample_xray_low_contrast.png,Median Filter,2,0.324941
+Salt-and-Pepper (5%),sample_xray_low_contrast.png,Median Filter,3,0.308156
+Salt-and-Pepper (5%),sample_xray_low_contrast.png,Median Filter,4,0.308075
+Salt-and-Pepper (5%),sample_xray_low_contrast.png,Median Filter,5,0.32425
+Salt-and-Pepper (5%),sample_xray_low_contrast.png,Bilateral Filter,1,2.970148
+Salt-and-Pepper (5%),sample_xray_low_contrast.png,Bilateral Filter,2,2.820512
+Salt-and-Pepper (5%),sample_xray_low_contrast.png,Bilateral Filter,3,2.81956
+Salt-and-Pepper (5%),sample_xray_low_contrast.png,Bilateral Filter,4,2.842875
+Salt-and-Pepper (5%),sample_xray_low_contrast.png,Bilateral Filter,5,2.836165
+Salt-and-Pepper (5%),sample_xray_low_contrast.png,CLAHE,1,0.409278
+Salt-and-Pepper (5%),sample_xray_low_contrast.png,CLAHE,2,0.406094
+Salt-and-Pepper (5%),sample_xray_low_contrast.png,CLAHE,3,0.396129
+Salt-and-Pepper (5%),sample_xray_low_contrast.png,CLAHE,4,0.343279
+Salt-and-Pepper (5%),sample_xray_low_contrast.png,CLAHE,5,0.39092
+Salt-and-Pepper (5%),sample_xray_normal_contrast.png,Median Filter,1,0.309147
+Salt-and-Pepper (5%),sample_xray_normal_contrast.png,Median Filter,2,0.339904
+Salt-and-Pepper (5%),sample_xray_normal_contrast.png,Median Filter,3,0.308236
+Salt-and-Pepper (5%),sample_xray_normal_contrast.png,Median Filter,4,0.307475
+Salt-and-Pepper (5%),sample_xray_normal_contrast.png,Median Filter,5,0.321616
+Salt-and-Pepper (5%),sample_xray_normal_contrast.png,Bilateral Filter,1,2.806501
+Salt-and-Pepper (5%),sample_xray_normal_contrast.png,Bilateral Filter,2,2.829325
+Salt-and-Pepper (5%),sample_xray_normal_contrast.png,Bilateral Filter,3,2.841944
+Salt-and-Pepper (5%),sample_xray_normal_contrast.png,Bilateral Filter,4,2.869136
+Salt-and-Pepper (5%),sample_xray_normal_contrast.png,Bilateral Filter,5,2.815194
+Salt-and-Pepper (5%),sample_xray_normal_contrast.png,CLAHE,1,0.546035
+Salt-and-Pepper (5%),sample_xray_normal_contrast.png,CLAHE,2,0.509169
+Salt-and-Pepper (5%),sample_xray_normal_contrast.png,CLAHE,3,0.527927
+Salt-and-Pepper (5%),sample_xray_normal_contrast.png,CLAHE,4,0.535429
+Salt-and-Pepper (5%),sample_xray_normal_contrast.png,CLAHE,5,0.505794

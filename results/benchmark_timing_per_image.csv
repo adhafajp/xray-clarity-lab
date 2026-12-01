@@ -1,0 +1,19 @@
+index,Skenario,Citra,Metode,mean,std
+0,Gaussian (sigma=20),sample_xray_local_opacity.png,Bilateral Filter,2.8336476,0.01654831354851613
+1,Gaussian (sigma=20),sample_xray_local_opacity.png,CLAHE,0.3458926,0.09161615818620644
+2,Gaussian (sigma=20),sample_xray_local_opacity.png,Median Filter,0.3221346,0.015887381920882994
+3,Gaussian (sigma=20),sample_xray_low_contrast.png,Bilateral Filter,2.8410128,0.012615165801526381
+4,Gaussian (sigma=20),sample_xray_low_contrast.png,CLAHE,0.3133456,0.02715184857979286
+5,Gaussian (sigma=20),sample_xray_low_contrast.png,Median Filter,0.3385554,0.03779799635959557
+6,Gaussian (sigma=20),sample_xray_normal_contrast.png,Bilateral Filter,2.8365078,0.015107576549532903
+7,Gaussian (sigma=20),sample_xray_normal_contrast.png,CLAHE,1.0009724,1.5003924272503844
+8,Gaussian (sigma=20),sample_xray_normal_contrast.png,Median Filter,0.3412096,0.03562812263226904
+9,Salt-and-Pepper (5%),sample_xray_local_opacity.png,Bilateral Filter,2.8259902,0.01109339718931928
+10,Salt-and-Pepper (5%),sample_xray_local_opacity.png,CLAHE,0.35083220000000004,0.008462801616486118
+11,Salt-and-Pepper (5%),sample_xray_local_opacity.png,Median Filter,0.3154262,0.009990375753694145
+12,Salt-and-Pepper (5%),sample_xray_low_contrast.png,Bilateral Filter,2.857852,0.06357196901543961
+13,Salt-and-Pepper (5%),sample_xray_low_contrast.png,CLAHE,0.38914,0.026684372776964418
+14,Salt-and-Pepper (5%),sample_xray_low_contrast.png,Median Filter,0.3147196,0.009018810858422521
+15,Salt-and-Pepper (5%),sample_xray_normal_contrast.png,Bilateral Filter,2.83242,0.02458088634488186
+16,Salt-and-Pepper (5%),sample_xray_normal_contrast.png,CLAHE,0.5248708000000001,0.01716981456510238
+17,Salt-and-Pepper (5%),sample_xray_normal_contrast.png,Median Filter,0.3172756,0.013916930563166566

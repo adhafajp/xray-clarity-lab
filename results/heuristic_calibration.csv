@@ -1,0 +1,28 @@
+Citra,Jenis,Tingkat,Rekomendasi,Sigma proxy,Impuls proxy,Spread
+sample_xray_local_opacity.png,clean,0.0,Tanpa Filter Tambahan,0.0,0.0,177.0
+sample_xray_local_opacity.png,gaussian,5.0,Bilateral Filter,4.45,0.0,179.0
+sample_xray_local_opacity.png,gaussian,10.0,Bilateral Filter,9.64,0.0,185.0
+sample_xray_local_opacity.png,gaussian,20.0,Bilateral Filter,17.05,0.0002,191.0
+sample_xray_local_opacity.png,gaussian,30.0,Bilateral Filter,24.46,0.0031,197.0
+sample_xray_local_opacity.png,salt_pepper,0.01,Median Filter,0.0,0.0079,177.0
+sample_xray_local_opacity.png,salt_pepper,0.03,Median Filter,0.0,0.0232,177.0
+sample_xray_local_opacity.png,salt_pepper,0.05,Median Filter,0.0,0.0385,177.0
+sample_xray_local_opacity.png,salt_pepper,0.1,Median Filter,0.0,0.0766,200.0
+sample_xray_low_contrast.png,clean,0.0,CLAHE,0.0,0.0,128.0
+sample_xray_low_contrast.png,gaussian,5.0,Bilateral Filter,4.45,0.0,130.0
+sample_xray_low_contrast.png,gaussian,10.0,Bilateral Filter,9.64,0.0,136.0
+sample_xray_low_contrast.png,gaussian,20.0,Bilateral Filter,18.53,0.0002,153.0
+sample_xray_low_contrast.png,gaussian,30.0,Bilateral Filter,26.69,0.0036,170.0
+sample_xray_low_contrast.png,salt_pepper,0.01,Median Filter,0.0,0.008,128.0
+sample_xray_low_contrast.png,salt_pepper,0.03,Median Filter,0.0,0.0234,128.0
+sample_xray_low_contrast.png,salt_pepper,0.05,Median Filter,0.0,0.0388,128.0
+sample_xray_low_contrast.png,salt_pepper,0.1,Median Filter,0.0,0.0773,146.0
+sample_xray_normal_contrast.png,clean,0.0,Tanpa Filter Tambahan,0.0,0.0,177.0
+sample_xray_normal_contrast.png,gaussian,5.0,Bilateral Filter,4.45,0.0,179.0
+sample_xray_normal_contrast.png,gaussian,10.0,Bilateral Filter,9.64,0.0,185.0
+sample_xray_normal_contrast.png,gaussian,20.0,Bilateral Filter,17.05,0.0002,191.0
+sample_xray_normal_contrast.png,gaussian,30.0,Bilateral Filter,24.46,0.0034,197.0
+sample_xray_normal_contrast.png,salt_pepper,0.01,Median Filter,0.0,0.0072,177.0
+sample_xray_normal_contrast.png,salt_pepper,0.03,Median Filter,0.0,0.0214,177.0
+sample_xray_normal_contrast.png,salt_pepper,0.05,Median Filter,0.0,0.0354,177.0
+sample_xray_normal_contrast.png,salt_pepper,0.1,Median Filter,0.0,0.0704,201.0

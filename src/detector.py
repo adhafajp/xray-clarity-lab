@@ -21,6 +21,7 @@ Catatan: seluruh keluaran ditujukan untuk pembelajaran dan evaluasi teknis non-k
 from __future__ import annotations
 
 import io
+import json
 import os
 import time
 from pathlib import Path
@@ -38,6 +39,19 @@ CLASS_NAMES = ("NORMAL", "PNEUMONIA")
 IMAGENET_MEAN = (0.485, 0.456, 0.406)
 IMAGENET_STD = (0.229, 0.224, 0.225)
 
+# Empirically fitted thresholds on 3 synthetic phantoms only; no clinical calibration.
+def load_heuristic_thresholds() -> dict[str, float]:
+    fallback = {"impulse_ratio":0.0054,"sigma_proxy":2.225,"contrast_spread":152.5}
+    path = Path(__file__).resolve().parent / "heuristic_thresholds.json"
+    try:
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+        obj = parsed.get("thresholds", {})
+        return {key:float(obj.get(key, value)) for key,value in fallback.items()}
+    except (OSError,ValueError,TypeError,AttributeError):
+        return fallback
+
+HEURISTIC_THRESHOLDS = load_heuristic_thresholds()
+
 try:
     import torch
     import torch.nn as nn
@@ -54,67 +68,54 @@ except ImportError:
 
 
 def analyze_image_quality(gray_img: np.ndarray) -> dict[str, Any]:
-    """Menganalisis karakteristik derau dan kontras citra X-Ray secara otomatis."""
-    img_u8 = gray_img.astype(np.uint8)
+    """Heuristic indicators, not calibrated radiographic noise measurements.
 
-    # 1. Estimasi derau impuls: bandingkan piksel ekstrem (0/255) dengan median 3x3 lokal
+    High-frequency Haar HH coefficient has unit standard deviation for i.i.d.
+    pixel noise (the four coefficients each have magnitude 1/2). Restrict
+    measurement to smooth regions to reduce anatomical edges as confounders.
+    This is still a *proxy*, particularly on already compressed radiographs.
+    """
+    if not isinstance(gray_img, np.ndarray) or gray_img.ndim != 2:
+        raise ValueError("Analisis otomatis memerlukan citra grayscale 2D")
+    img_u8 = np.asarray(gray_img, dtype=np.uint8)
     med3 = cv2.medianBlur(img_u8, 3)
-    diff_med = np.abs(img_u8.astype(np.int16) - med3.astype(np.int16))
-    extreme_mask = (img_u8 <= 2) | (img_u8 >= 253)
-    impulse_ratio = float(np.mean(extreme_mask & (diff_med > 55)))
-
-    # 2. Estimasi derau Gaussian via MAD operator Laplacian (pendekatan Immerkaer)
-    lap = cv2.Laplacian(img_u8.astype(np.float32), cv2.CV_32F, ksize=3)
-    sigma_est = float(np.median(np.abs(lap)) * 1.4826 / np.sqrt(20.0))
-
-    # 3. Estimasi kontras global pada area objek (mengabaikan latar belakang sangat gelap)
-    fg = img_u8[img_u8 > 12]
-    contrast_std = float(np.std(fg)) if fg.size > 100 else float(np.std(img_u8))
-
-    if impulse_ratio >= 0.012:
-        return {
-            "condition": "Derau Impuls (Salt-and-Pepper)",
-            "recommended_filter": "Median Filter",
-            "reason": (
-                f"Terdeteksi sekitar {impulse_ratio * 100:.1f}% titik ekstrem hitam/putih. "
-                "Median Filter dipilih karena mampu membuang piksel ekstrem tanpa banyak mengaburkan tepi."
-            ),
-            "impulse_ratio": round(impulse_ratio, 4),
-            "sigma_est": round(sigma_est, 2),
-            "contrast_std": round(contrast_std, 2),
-        }
-    if sigma_est >= 7.5:
-        return {
-            "condition": "Derau Halus (Gaussian)",
-            "recommended_filter": "Bilateral Filter",
-            "reason": (
-                f"Terdeteksi sebaran derau halus cukup tinggi (estimasi sigma ≈ {sigma_est:.1f}). "
-                "Bilateral Filter dipilih untuk menghaluskan derau sambil menjaga batas struktur tulang."
-            ),
-            "impulse_ratio": round(impulse_ratio, 4),
-            "sigma_est": round(sigma_est, 2),
-            "contrast_std": round(contrast_std, 2),
-        }
-    if contrast_std < 40.0:
-        return {
-            "condition": "Kontras Rendah",
-            "recommended_filter": "CLAHE",
-            "reason": (
-                f"Rentang terang-gelap citra sempit (simpangan baku = {contrast_std:.1f}). "
-                "CLAHE diterapkan untuk memperjelas kontras lokal pada jaringan paru."
-            ),
-            "impulse_ratio": round(impulse_ratio, 4),
-            "sigma_est": round(sigma_est, 2),
-            "contrast_std": round(contrast_std, 2),
-        }
-    return {
-        "condition": "Citra Cukup Bersih",
-        "recommended_filter": "Tanpa Filter Tambahan",
-        "reason": "Tingkat derau rendah dan kontras sudah seimbang, sehingga citra dapat langsung dianalisis.",
-        "impulse_ratio": round(impulse_ratio, 4),
-        "sigma_est": round(sigma_est, 2),
-        "contrast_std": round(contrast_std, 2),
-    }
+    residual = np.abs(img_u8.astype(np.int16) - med3.astype(np.int16))
+    extreme = (img_u8 <= 2) | (img_u8 >= 253)
+    impulse_ratio = float(np.mean(extreme & (residual > 55)))
+    f = img_u8.astype(np.float32)
+    hh = (f[:-1,:-1] - f[:-1,1:] - f[1:,:-1] + f[1:,1:]) / 2.0
+    smooth = cv2.GaussianBlur(f,(5,5),1.0)
+    sm_hh = (smooth[:-1,:-1] - smooth[:-1,1:] - smooth[1:,:-1] + smooth[1:,1:])/2.0
+    threshold = np.percentile(np.abs(sm_hh), 65)
+    flat = np.abs(sm_hh) <= max(float(threshold), 1e-6)
+    sample = hh[flat]
+    if sample.size < 32:
+        sample = hh.ravel()
+    sigma_est = float(np.median(np.abs(sample - np.median(sample))) * 1.4826)
+    p05,p95=np.percentile(img_u8,[5,95])
+    contrast_spread = float(p95-p05)
+    foreground=img_u8[img_u8>12]
+    contrast_std = float(np.std(foreground)) if foreground.size>100 else float(np.std(img_u8))
+    low_contrast=contrast_spread < HEURISTIC_THRESHOLDS["contrast_spread"]
+    impulse=impulse_ratio >= HEURISTIC_THRESHOLDS["impulse_ratio"]
+    gaussian=(sigma_est >= HEURISTIC_THRESHOLDS["sigma_proxy"]) and not impulse
+    flags={"impuls":impulse,"gaussian":gaussian,"kontras_rendah":low_contrast}
+    if impulse:
+        condition, rec = "Indikasi Derau Impuls", "Median Filter"
+    elif gaussian:
+        condition, rec = "Indikasi Derau Halus", "Bilateral Filter"
+    elif low_contrast:
+        condition, rec = "Indikasi Kontras Rendah", "CLAHE"
+    else:
+        condition, rec = "Belum Ada Gangguan Dominan", "Tanpa Filter Tambahan"
+    reason=(f"Indikator impuls {impulse_ratio*100:.2f}%; proxy sigma derau {sigma_est:.1f}; "
+            f"rentang persentil 5–95 {contrast_spread:.1f}/255. "
+            f"Rekomendasi heuristik: {rec}; indikator dapat dipengaruhi tekstur, tepi, dan kompresi gambar.")
+    return {"condition":condition,"recommended_filter":rec,"reason":reason,
+            "impulse_ratio":round(impulse_ratio,4),"sigma_est":round(sigma_est,2),
+            "contrast_std":round(contrast_std,2),"contrast_spread":round(contrast_spread,2),
+            "indicators":flags,"uncertain":True,
+            "uncertainty_note":"Estimasi heuristik tidak dikalibrasi untuk akuisisi X-Ray nyata; validasi manual diperlukan."}
 
 
 def auto_enhance_image(gray_img: np.ndarray) -> dict[str, Any]:
@@ -292,21 +293,22 @@ class XRayGradCAMDetector:
         try:
             self.device = "cuda" if torch.cuda.is_available() else "cpu"
             source = io.BytesIO(model_bytes) if model_bytes is not None else str(self.model_path)
-            try:
-                checkpoint = torch.load(source, map_location=self.device, weights_only=False)
-            except TypeError:
-                if model_bytes is not None:
-                    source = io.BytesIO(model_bytes)
-                checkpoint = torch.load(source, map_location=self.device)
+            # Never execute arbitrary pickle objects from an untrusted checkpoint.
+            checkpoint = torch.load(source, map_location="cpu", weights_only=True)
 
             if isinstance(checkpoint, dict) and "state_dict" in checkpoint:
                 state_dict = checkpoint["state_dict"]
-                self.class_names = list(checkpoint.get("class_names", CLASS_NAMES))
+                names = checkpoint.get("class_names", CLASS_NAMES)
+                if not isinstance(names, (tuple,list)) or tuple(names) != CLASS_NAMES:
+                    raise ValueError("Checkpoint harus menggunakan kelas NORMAL dan PNEUMONIA berurutan")
+                self.class_names = list(names)
             elif isinstance(checkpoint, dict):
                 state_dict = checkpoint
             else:
                 raise ValueError("Format berkas bobot tidak dikenali.")
 
+            if not isinstance(state_dict, dict) or not state_dict or not all(isinstance(k, str) for k in state_dict):
+                raise ValueError("state_dict checkpoint tidak valid")
             model = build_mobilenetv2(num_classes=len(self.class_names))
             model.load_state_dict(state_dict, strict=True)
             model.to(self.device)
@@ -320,7 +322,8 @@ class XRayGradCAMDetector:
             self.model = None
             self.mode = "classic_analysis"
             self.status_message = (
-                f"Berkas bobot belum dapat dimuat ({exc}); menggunakan pemetaan intensitas klasik."
+                "Model tidak dapat dimuat secara aman; menggunakan analisis intensitas klasik. "
+                f"Detail teknis: {type(exc).__name__}."
             )
 
     def _predict_cnn(self, gray_img: np.ndarray, alpha: float = 0.38, view_mode: str = "both") -> dict[str, Any]:
@@ -402,8 +405,9 @@ class XRayGradCAMDetector:
         return {
             "mode": "classic_analysis",
             "label": label,
-            "confidence": stability,
-            "probs": {"Kestabilan Sinyal Lokal": stability},
+            "confidence": stability,  # heuristic signal score, NEVER a clinical confidence
+            "probs": {},
+            "signal_stability": stability,
             "heatmap": cam,
             "overlay": overlay,
             "boxes": boxes,

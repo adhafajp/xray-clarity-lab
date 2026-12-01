@@ -1,0 +1,10 @@
+{
+  "description": "Fit only to 3 synthetic phantoms; not cross-validated or clinical",
+  "thresholds": {
+    "impulse_ratio": 0.0054,
+    "sigma_proxy": 2.225,
+    "contrast_spread": 152.5
+  },
+  "scope": "synthetic_phantoms_only",
+  "validation": "in-sample calibration; external generalization not established"
+}

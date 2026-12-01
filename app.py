@@ -6,6 +6,10 @@ and src/metrics.py. The reference image is only a visual inspiration.
 from __future__ import annotations
 
 import base64
+import hashlib
+import json
+import zipfile
+from datetime import datetime, timezone
 import io
 import os
 from html import escape
@@ -25,38 +29,29 @@ from src.filters import run_all_methods
 from src.metrics import evaluate_enhancement
 from src.noise import apply_noise
 from src.sample_generator import create_default_samples
-from src.detector import XRayGradCAMDetector, auto_enhance_image
+from src.detector import XRayGradCAMDetector, auto_enhance_image, draw_detection_overlay, DEFAULT_MODEL_PATH
+from src.dicom_io import read_dicom_grayscale
+from ui.theme import PALETTES, apply_dashboard_theme
+from ui.before_after import before_after_view
+from ui.guide import render_guide_tab
+from ui.autoscan_sources import resolve_sidebar_image, autoscan_fingerprint
 
 ROOT = Path(__file__).resolve().parent
 SAMPLE_DIR = ROOT / "data" / "sample_xray"
+XRAY_TULANG_SAMPLE = SAMPLE_DIR / "xray_toraks_asli.jpg"
 MAX_UPLOAD_MB = 20
 METHODS = ("Median Filter", "Bilateral Filter", "CLAHE")
 
-PALETTES = {
-    "light": {
-        "bg": "#f5f5fb", "card": "#ffffff", "card2": "#f9f8ff",
-        "text": "#23213d", "muted": "#79768f", "line": "#e7e5f2",
-        "accent": "#5947d9", "accent2": "#7c67ed", "sidebar": "#302a64",
-        "sidebar2": "#211c4e", "chart": "#ffffff", "grid": "#e8e6f1",
-        "green": "#18aa8c", "amber": "#efa44b", "blue": "#459bff",
-        "switch_track_off": "#14121f", "switch_track_on": "#6954e8",
-    },
-    "dark": {
-        "bg": "#121124", "card": "#211f38", "card2": "#292642",
-        "text": "#f7f5ff", "muted": "#b5b0ce", "line": "#393550",
-        "accent": "#a69aff", "accent2": "#c0a9ff", "sidebar": "#1a1738",
-        "sidebar2": "#121029", "chart": "#211f38", "grid": "#3b3654",
-        "green": "#42d3ad", "amber": "#ffbc68", "blue": "#7cb4ff",
-        "switch_track_off": "#524c6e", "switch_track_on": "#8e7cff",
-    },
-}
 
 
 @st.cache_data(show_spinner=False, max_entries=32)
-def load_gray_bytes(raw_bytes: bytes) -> np.ndarray:
+def load_gray_bytes(raw_bytes: bytes, filename: str = "") -> np.ndarray:
     if len(raw_bytes) > MAX_UPLOAD_MB * 1024 * 1024:
         raise ValueError(f"Ukuran berkas maksimal {MAX_UPLOAD_MB} MB.")
+    if filename.lower().endswith(".dcm"):
+        return read_dicom_grayscale(raw_bytes)
     try:
+        Image.MAX_IMAGE_PIXELS = 32_000_000
         with Image.open(io.BytesIO(raw_bytes)) as image:
             image.verify()
         with Image.open(io.BytesIO(raw_bytes)) as image:
@@ -83,7 +78,8 @@ def get_samples() -> list[Path]:
     files = sorted(p for p in SAMPLE_DIR.iterdir() if p.suffix.lower() in {".png", ".jpg", ".jpeg"}) if SAMPLE_DIR.exists() else []
     if not files:
         files = create_default_samples(SAMPLE_DIR)
-    files.sort(key=lambda p: (0 if "asli" in p.name.lower() else 1, p.name.lower()))
+    # Prefer the known synthetic phantoms; JPG provenance is not verified.
+    files.sort(key=lambda p: (0 if p.name.startswith("sample_xray_") else 1, p.name.lower()))
     return files
 
 
@@ -111,483 +107,6 @@ def metric_string(value: float, places: int = 2) -> str:
     return f"{value:.{places}f}"
 
 
-def apply_dashboard_theme(theme: str) -> None:
-    # Keep the stylesheet byte-for-byte stable; only the marker below changes on a theme switch.
-    # This allows CSS transitions instead of swapping a whole stylesheet during Streamlit reruns.
-    css = """
-    <style>
-    @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Outfit:wght@400;500;600;700;800&display=swap');
-    :root {
-      --app-bg: #f5f5fb; --card: #ffffff; --card2: #f9f8ff; --text: #23213d; --muted: #79768f; --line: #e7e5f2; --accent: #5947d9; --accent2: #7c67ed; --sidebar: #302a64; --sidebar2: #211c4e; --switch-track-off: #14121f; --switch-track-on: #6954e8;
-      --sidebar-chevron: #352b73;
-      --header-toggle-bg: #e9e6f6;
-      --header-toggle-hover: #ded9f4;
-    }
-    .stApp:has(#xray-theme-marker[data-theme="dark"]) {
-      --app-bg: #121124; --card: #211f38; --card2: #292642; --text: #f7f5ff; --muted: #b5b0ce; --line: #393550; --accent: #a69aff; --accent2: #c0a9ff; --sidebar: #1a1738; --sidebar2: #121029; --switch-track-off: #524c6e; --switch-track-on: #8e7cff;
-      --sidebar-chevron: #efeaff;
-      --header-toggle-bg: #292640;
-      --header-toggle-hover: #35304f;
-    }
-    /* Transitions apply to existing DOM nodes; the user's reduced-motion setting is respected. */
-    .stApp, .stApp [data-testid="stHeader"], .stApp [data-testid="stSidebar"],
-    .stApp .stat-card, .stApp .stat-symbol, .stApp .detail-panel,
-    .stApp .metric-mini, .stApp .note-strip, .stApp .batch-empty,
-    .stApp .section-chip, .stApp .top-pill,
-    .stApp .stTabs [data-baseweb="tab-list"],
-    .stApp [data-testid="stFileUploaderDropzone"],
-    .stApp [data-testid="stAlert"] {
-      transition: background-color .32s ease, border-color .32s ease,
-                  box-shadow .32s ease, color .32s ease;
-    }
-    .stApp h1, .stApp h2, .stApp h3, .stApp p, .stApp label,
-    .stApp .stat-value, .stApp .stat-footer, .stApp .topbar .crumb,
-    .stApp .section-heading h2, .stApp .stTabs [data-baseweb="tab"] {
-      transition: color .28s ease;
-    }
-    @media (prefers-reduced-motion: reduce) {
-      .stApp, .stApp *, .stApp *::before, .stApp *::after {
-        transition-duration: .01ms !important;
-        animation-duration: .01ms !important;
-      }
-    }
-    html, body, [class*="css"], .stApp {font-family: 'DM Sans',sans-serif;}
-    .stApp {background:var(--app-bg); color:var(--text);}
-    /* Streamlit's fixed top header overlays widgets when the content padding is too small.
-       Reserve enough space so the theme switch remains fully visible at every page refresh. */
-    .stApp .block-container {max-width:1500px; padding-top:5rem !important; padding-bottom:3.5rem;}
-    [data-testid="stHeader"] {background:var(--app-bg)!important; border-bottom:1px solid var(--line);}
-    [data-testid="stHeader"] button {color:var(--text);}
-    /* The sidebar opener is rendered OUTSIDE the sidebar when it is collapsed.
-       Streamlit can assign it a faint default foreground in light mode. */
-    .stApp [data-testid="stSidebarCollapsedControl"],
-    .stApp [data-testid="stSidebarCollapseButton"] {opacity:1!important;}
-    .stApp [data-testid="stSidebarCollapsedControl"] button,
-    .stApp [data-testid="stSidebarCollapseButton"] button,
-    .stApp button[aria-label="Open sidebar"],
-    .stApp button[aria-label="Close sidebar"],
-    .stApp button[title="Open sidebar"],
-    .stApp button[title="Close sidebar"] {
-      color:var(--sidebar-chevron)!important;
-      background-color:var(--header-toggle-bg)!important;
-      opacity:1!important;
-      border:1px solid var(--line)!important;
-      border-radius:11px!important;
-      transition:background-color .28s ease, color .28s ease, border-color .28s ease;
-    }
-    .stApp [data-testid="stSidebarCollapsedControl"] button:hover,
-    .stApp [data-testid="stSidebarCollapseButton"] button:hover,
-    .stApp button[aria-label="Open sidebar"]:hover,
-    .stApp button[aria-label="Close sidebar"]:hover {
-      background-color:var(--header-toggle-hover)!important;
-    }
-    .stApp [data-testid="stSidebarCollapsedControl"] button svg,
-    .stApp [data-testid="stSidebarCollapseButton"] button svg,
-    .stApp button[aria-label="Open sidebar"] svg,
-    .stApp button[aria-label="Close sidebar"] svg {
-      color:var(--sidebar-chevron)!important;
-      stroke:var(--sidebar-chevron)!important;
-      opacity:1!important;
-      filter:none!important;
-    }
-    .stApp [data-testid="stSidebarCollapsedControl"] button svg path,
-    .stApp [data-testid="stSidebarCollapseButton"] button svg path,
-    .stApp button[aria-label="Open sidebar"] svg path,
-    .stApp button[aria-label="Close sidebar"] svg path {
-      stroke:var(--sidebar-chevron)!important;
-      opacity:1!important;
-    }
-    /* Streamlit sometimes uses a button directly as the collapsed control. */
-    .stApp [data-testid="stSidebarCollapsedControl"] > button {color:var(--sidebar-chevron)!important;}
-    .stApp h1,.stApp h2,.stApp h3 {font-family:'Outfit','DM Sans',sans-serif; color:var(--text);}
-    .stApp p,.stApp label {color:var(--text);}
-    [data-testid="stSidebar"] {background:linear-gradient(165deg,var(--sidebar),var(--sidebar2)); border-right:1px solid rgba(255,255,255,.09);}
-    [data-testid="stSidebar"] > div:first-child {padding-top:1.3rem;}
-    /* Inside the violet sidebar, the collapse arrow remains white in both modes. */
-    .stApp [data-testid="stSidebar"] [data-testid="stSidebarCollapseButton"] button,
-    .stApp [data-testid="stSidebar"] button[aria-label="Close sidebar"] {
-      color:#f7f4ff!important; background:rgba(255,255,255,.13)!important;
-      border-color:rgba(255,255,255,.18)!important;
-    }
-    .stApp [data-testid="stSidebar"] [data-testid="stSidebarCollapseButton"] svg,
-    .stApp [data-testid="stSidebar"] button[aria-label="Close sidebar"] svg,
-    .stApp [data-testid="stSidebar"] [data-testid="stSidebarCollapseButton"] svg path {
-      color:#f7f4ff!important; stroke:#f7f4ff!important;
-    }
-    [data-testid="stSidebar"] h2,[data-testid="stSidebar"] h3,
-    [data-testid="stSidebar"] p,[data-testid="stSidebar"] label,
-    [data-testid="stSidebar"] span,
-    [data-testid="stSidebar"] .stMarkdown {color:#f6f4ff;}
-    [data-testid="stSidebar"] [data-testid="stWidgetLabel"] p {color:#e9e6ff; font-weight:600;}
-    [data-testid="stSidebar"] [data-testid="stCaptionContainer"] p {color:#c0bcdd;}
-    [data-testid="stSidebar"] hr {border-color:rgba(255,255,255,.18);}
-
-    .stApp [data-testid="stVerticalBlockBorderWrapper"] > div {border-radius:16px;}
-    .stApp [data-testid="stMain"] [data-baseweb="select"] > div,
-    .stApp [data-testid="stMain"] [data-baseweb="input"] {
-       border-radius:12px; background:var(--card2); color:var(--text);
-       border-color:var(--line);
-    }
-    .stApp [data-testid="stMain"] [data-testid="stWidgetLabel"] p,
-    .stApp [data-testid="stMain"] [data-baseweb="select"] input,
-    .stApp [data-testid="stMain"] [data-baseweb="input"] input {color:var(--text);}
-    .stApp [data-testid="stFileUploader"] [data-testid="stFileUploaderDropzone"] {
-       background:var(--card2); border:1px dashed var(--line); border-radius:13px;
-    }
-    .stApp [data-testid="stDataFrame"] {border:1px solid var(--line);}
-    .stApp .stTabs [data-baseweb="tab-list"] {
-      background:var(--card); padding:7px; border-radius:16px;
-      gap:5px; border:1px solid var(--line); box-shadow:0 3px 20px rgba(39,27,100,.03);
-    }
-    .stApp .stTabs [data-baseweb="tab"] {border-radius:12px; color:var(--muted); font-weight:700; padding:10px 16px;}
-    .stApp .stTabs [aria-selected="true"] {background:var(--card2); color:var(--accent)!important;}
-    .stApp .stTabs [data-baseweb="tab-highlight"] {background:var(--accent);}
-    .stApp .stTabs [data-baseweb="tab-border"] {display:none;}
-    .stApp .stButton > button[kind="primary"],
-    .stApp .stDownloadButton > button {border-radius:12px; background:linear-gradient(110deg,#6550e1,#8065f6); border:none; color:#fff; font-weight:700;}
-    .stApp .stDownloadButton > button:hover {background:linear-gradient(110deg,#4c35ce,#6b50de);color:#fff;}
-    .stApp [data-testid="stDataFrame"] {border-radius:16px; overflow:hidden;}
-    .stApp [data-testid="stImage"] img {border-radius:14px;}
-    [data-testid="stAlert"] {border-radius:14px;}
-    .brand-sidebar {display:flex; align-items:center; gap:11px; padding:0 0 13px; color:white;}
-    .brand-logo {height:40px;width:40px;display:grid;place-items:center;border-radius:13px;
-      background:linear-gradient(140deg,#b6a8ff,#7054f5);box-shadow:0 7px 25px rgba(110,78,240,.35);font:800 17px Outfit,sans-serif;}
-    .brand-name {font:700 21px Outfit,sans-serif; letter-spacing:-.6px; line-height:1;}
-    .brand-sub {color:#c6c0ee;font-size:10px;letter-spacing:2.3px;font-weight:700;margin-top:5px;}
-    .sidebar-group {font-size:11px; letter-spacing:2px; font-weight:800; color:#c9c3f7!important; margin:21px 0 7px;}
-    .sidebar-foot {background:rgba(255,255,255,.08);border-radius:14px;padding:13px 15px;margin-top:16px;
-      color:#eae6ff;font-size:12px;line-height:1.65;border:1px solid rgba(255,255,255,.1);}
-    .topbar {display:flex;align-items:center;justify-content:space-between;margin:2px 0 14px;}
-    .topbar .eyebrow {font-size:11px;font-weight:800;letter-spacing:2.3px;color:var(--accent);}
-    .topbar .crumb {font-size:12px;color:var(--muted);margin-top:4px;}
-    .top-pill {display:inline-block;padding:8px 12px;background:var(--card);border:1px solid var(--line);
-      color:var(--muted);border-radius:30px;font-size:11px;font-weight:800;}
-    .hero {background:linear-gradient(112deg,#4432a8 0%,#6653d2 62%,#8f72f2 100%);border-radius:24px;
-      padding:29px 32px 28px; color:#fff;display:flex;gap:20px;min-height:200px;position:relative;overflow:hidden;
-      box-shadow:0 14px 40px rgba(72,48,176,.18);margin-bottom:23px;}
-    .hero::before{content:'';position:absolute;width:380px;height:380px;right:-70px;top:-120px;border:1px solid rgba(255,255,255,.21);
-      border-radius:50%;box-shadow:0 0 0 35px rgba(255,255,255,.045),0 0 0 80px rgba(255,255,255,.045);}
-    .hero-copy {position:relative;z-index:2;flex:1;max-width:780px;}
-    .hero-kicker {font-size:11px;letter-spacing:2.2px;font-weight:800;color:#d9d2ff;margin-bottom:12px;}
-    .hero h1 {font-family:Outfit,sans-serif;color:#fff!important;font-size:clamp(25px,3vw,37px);line-height:1.15;
-      font-weight:750;letter-spacing:-.8px;margin:0 0 11px;}
-    .hero-desc {font-size:13px;line-height:1.7;color:#e7e3ff;max-width:620px;margin-bottom:14px;}
-    .hero-tags span {display:inline-block;border:1px solid rgba(255,255,255,.23);background:rgba(255,255,255,.12);
-      border-radius:30px;padding:6px 11px;color:#fff;font-size:10px;letter-spacing:.4px;font-weight:800;margin:0 7px 0 0;}
-    .hero-visual {align-self:center;z-index:2;width:178px;height:148px;border:1px solid rgba(255,255,255,.24);
-      border-radius:22px;box-shadow:0 10px 27px rgba(29,20,93,.25);background:rgba(17,10,76,.3);
-      overflow:hidden;display:flex;align-items:center;justify-content:center;position:relative;}
-    .hero-visual::before{content:'';position:absolute;inset:11px;border:1px dashed rgba(226,222,255,.3);border-radius:14px;}
-    .hero-visual img {height:128px;width:128px;object-fit:contain;filter:drop-shadow(0 2px 12px rgba(255,255,255,.14));border-radius:8px;}
-    .stats {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:15px;margin:3px 0 25px;}
-    .stat-card {min-height:129px;background:var(--card);border:1px solid var(--line);border-radius:18px;
-      padding:18px 18px 14px; box-shadow:0 6px 24px rgba(30,20,90,.035);position:relative;overflow:hidden;}
-    .stat-card::before{content:'';position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--stat-accent);}
-    .stat-top {display:flex;align-items:center;justify-content:space-between;color:var(--muted);font-size:11px;font-weight:800;letter-spacing:.45px;gap:5px;}
-    .stat-symbol {display:grid;place-items:center;border-radius:11px;color:var(--stat-accent);background:var(--card2);font-size:18px;width:32px;height:32px;}
-    .stat-value {font-family:Outfit,sans-serif;font-size:25px;font-weight:750;color:var(--text);margin-top:11px;letter-spacing:-.4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
-    .stat-footer {color:var(--muted);font-size:11px;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
-    .section-heading {display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin:20px 0 11px;}
-    .section-heading h2 {margin:0!important;font:700 22px Outfit,sans-serif!important;color:var(--text)!important;}
-    .section-heading p {margin:4px 0 0;color:var(--muted);font-size:12px;}
-    .section-chip {border-radius:30px;color:var(--accent);background:var(--card2);border:1px solid var(--line);
-      padding:8px 12px;font-size:11px;font-weight:800;white-space:nowrap;}
-    .detail-panel {background:var(--card);border:1px solid var(--line);border-radius:17px;padding:17px 17px 8px;margin:6px 0;}
-    .detail-panel .detail-eyebrow{font-size:11px;letter-spacing:1.5px;font-weight:800;color:var(--accent);margin-bottom:7px;}
-    .detail-panel .detail-title{font-size:19px;font-weight:800;color:var(--text);font-family:Outfit,sans-serif;margin-bottom:7px;}
-    .detail-panel .detail-copy{font-size:12px;line-height:1.65;color:var(--muted);}
-    .metric-pair {display:grid;grid-template-columns:1fr 1fr;gap:9px;margin-top:15px;}
-    .metric-mini {border-radius:12px;background:var(--card2);padding:11px;min-width:0;}
-    .metric-mini span{display:block;color:var(--muted);font-size:10px;font-weight:700;}
-    .metric-mini b{font-size:17px;color:var(--text);font-family:Outfit,sans-serif;}
-    .note-strip {background:var(--card2);border:1px solid var(--line);padding:12px 15px;border-radius:13px;
-      color:var(--muted);font-size:12px;line-height:1.65;margin:13px 0 17px;}
-    .gallery-label{font-size:11px;font-weight:800;color:var(--muted);text-transform:uppercase;letter-spacing:.8px;margin:15px 0 8px;}
-    .small-foot {font-size:11px;color:var(--muted);margin-top:20px;text-align:center;line-height:1.6;}
-    /* =========================================================
-       SIDEBAR UNIVERSAL THEME (Consistent High Contrast in Light & Dark)
-       ========================================================= */
-    /* General text in sidebar */
-    .stApp [data-testid="stSidebar"] h1,
-    .stApp [data-testid="stSidebar"] h2,
-    .stApp [data-testid="stSidebar"] h3,
-    .stApp [data-testid="stSidebar"] p,
-    .stApp [data-testid="stSidebar"] label,
-    .stApp [data-testid="stSidebar"] span,
-    .stApp [data-testid="stSidebar"] [data-testid="stMarkdownContainer"] p,
-    .stApp [data-testid="stSidebar"] [data-testid="stMarkdownContainer"] span {
-      color:#f7f5ff;
-    }
-    .stApp [data-testid="stSidebar"] [data-testid="stWidgetLabel"] p,
-    .stApp [data-testid="stSidebar"] [data-testid="stWidgetLabel"] label,
-    .stApp [data-testid="stSidebar"] [data-testid="stRadio"] label p,
-    .stApp [data-testid="stSidebar"] [data-testid="stSelectbox"] label p,
-    .stApp [data-testid="stSidebar"] [data-testid="stSlider"] label p,
-    .stApp [data-testid="stSidebar"] [data-testid="stNumberInput"] label p,
-    .stApp [data-testid="stSidebar"] [data-testid="stFileUploader"] label p {
-      color:#ffffff!important; -webkit-text-fill-color:#ffffff!important;
-      opacity:1!important; font-weight:650!important;
-    }
-    .stApp [data-testid="stSidebar"] [data-testid="stCaptionContainer"] p,
-    .stApp [data-testid="stSidebar"] small {
-      color:#d1ccf0!important; -webkit-text-fill-color:#d1ccf0!important; opacity:1!important;
-    }
-
-    /* Selectbox in sidebar */
-    .stApp [data-testid="stSidebar"] [data-baseweb="select"] > div {
-      background:rgba(255,255,255,.12)!important;
-      border:1px solid rgba(255,255,255,.26)!important;
-      border-radius:12px!important;
-      color:#ffffff!important;
-    }
-    .stApp [data-testid="stSidebar"] [data-baseweb="select"] span,
-    .stApp [data-testid="stSidebar"] [data-baseweb="select"] input {
-      color:#ffffff!important; -webkit-text-fill-color:#ffffff!important;
-    }
-    .stApp [data-testid="stSidebar"] [data-baseweb="select"] svg {
-      color:#ffffff!important; fill:#ffffff!important;
-    }
-
-    /* Number Input (Random Seed) in sidebar - fixes invisible input text bug */
-    .stApp [data-testid="stSidebar"] [data-testid="stNumberInput"] [data-testid="stNumberInputContainer"] {
-      background:rgba(255,255,255,.12)!important;
-      background-color:rgba(255,255,255,.12)!important;
-      border:1px solid rgba(255,255,255,.26)!important;
-      border-radius:12px!important;
-      overflow:hidden!important;
-    }
-    .stApp [data-testid="stSidebar"] [data-testid="stNumberInput"] [data-baseweb="input"],
-    .stApp [data-testid="stSidebar"] [data-testid="stNumberInput"] [data-baseweb="input"] > div,
-    .stApp [data-testid="stSidebar"] [data-testid="stNumberInput"] [data-baseweb="base-input"] {
-      background:transparent!important;
-      background-color:transparent!important;
-      border:none!important;
-      box-shadow:none!important;
-    }
-    .stApp [data-testid="stSidebar"] [data-testid="stNumberInput"] input,
-    .stApp [data-testid="stSidebar"] [data-testid="stNumberInputField"] {
-      background:transparent!important;
-      background-color:transparent!important;
-      color:#ffffff!important;
-      -webkit-text-fill-color:#ffffff!important;
-      font-weight:700!important;
-      font-size:14px!important;
-      padding-left:12px!important;
-    }
-    .stApp [data-testid="stSidebar"] [data-testid="stNumberInput"] button {
-      background:rgba(255,255,255,.12)!important;
-      color:#ffffff!important;
-      border:none!important;
-      border-left:1px solid rgba(255,255,255,.18)!important;
-      width:36px!important;
-      transition:background-color .15s ease!important;
-    }
-    .stApp [data-testid="stSidebar"] [data-testid="stNumberInput"] button:hover {
-      background:rgba(255,255,255,.25)!important;
-    }
-    .stApp [data-testid="stSidebar"] [data-testid="stNumberInput"] button svg,
-    .stApp [data-testid="stSidebar"] [data-testid="stNumberInput"] button svg path {
-      color:#ffffff!important;
-      fill:#ffffff!important;
-      stroke:#ffffff!important;
-    }
-
-    /* Expanders in sidebar (Median Filter, Bilateral Filter, CLAHE) - fixes invisible header bug */
-    .stApp [data-testid="stSidebar"] [data-testid="stExpander"] {
-      border:1px solid rgba(255,255,255,.20)!important;
-      background:rgba(255,255,255,.05)!important;
-      border-radius:14px!important;
-      overflow:hidden!important;
-      margin-bottom:11px!important;
-    }
-    .stApp [data-testid="stSidebar"] [data-testid="stExpander"] summary {
-      background:rgba(255,255,255,.08)!important;
-      color:#ffffff!important;
-      -webkit-text-fill-color:#ffffff!important;
-      border-radius:13px!important;
-      padding:11px 14px!important;
-      transition:background-color .2s ease!important;
-    }
-    .stApp [data-testid="stSidebar"] [data-testid="stExpander"] summary:hover {
-      background:rgba(255,255,255,.16)!important;
-    }
-    .stApp [data-testid="stSidebar"] [data-testid="stExpander"] details[open] > summary,
-    .stApp [data-testid="stSidebar"] [data-testid="stExpander"] summary[aria-expanded="true"] {
-      background:rgba(255,255,255,.14)!important;
-      border-bottom:1px solid rgba(255,255,255,.15)!important;
-      border-bottom-left-radius:0!important;
-      border-bottom-right-radius:0!important;
-      color:#ffffff!important;
-    }
-    .stApp [data-testid="stSidebar"] [data-testid="stExpander"] summary :is(p, span, div) {
-      color:#ffffff!important;
-      -webkit-text-fill-color:#ffffff!important;
-      font-weight:700!important;
-    }
-    .stApp [data-testid="stSidebar"] [data-testid="stExpander"] summary [data-testid="stIconMaterial"],
-    .stApp [data-testid="stSidebar"] [data-testid="stExpander"] summary svg {
-      color:#d8d0ff!important;
-      fill:#d8d0ff!important;
-    }
-    .stApp [data-testid="stSidebar"] [data-testid="stExpander"] [data-testid="stExpanderDetails"] {
-      background:transparent!important;
-      border-top:1px solid rgba(255,255,255,.12)!important;
-      padding:14px 14px 16px!important;
-    }
-
-    /* Sliders and Select Sliders in sidebar */
-    .stApp [data-testid="stSidebar"] [data-testid="stSlider"] [data-testid="stThumbValue"] {
-      color:#f7f5ff!important;
-      -webkit-text-fill-color:#f7f5ff!important;
-      font-weight:700!important;
-    }
-    .stApp [data-testid="stSidebar"] [data-testid="stSlider"] [data-testid="stTickBarMin"],
-    .stApp [data-testid="stSidebar"] [data-testid="stSlider"] [data-testid="stTickBarMax"],
-    .stApp [data-testid="stSidebar"] [data-testid="stSlider"] [data-testid^="stSliderTickBar"],
-    .stApp [data-testid="stSidebar"] [data-testid="stSlider"] div[data-testid="stMarkdownContainer"] p {
-      color:#cfc8f7!important;
-      -webkit-text-fill-color:#cfc8f7!important;
-    }
-
-    /* File uploader in sidebar */
-    .stApp [data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] {
-      background:rgba(255,255,255,.10)!important;
-      border:1px dashed rgba(225,218,255,.45)!important;
-      border-radius:13px!important;
-    }
-    .stApp [data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] button,
-    .stApp [data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] [data-testid^="stBaseButton"] {
-      background:#7058e5!important; border:1px solid #b3a5ff!important;
-      color:#ffffff!important; -webkit-text-fill-color:#ffffff!important;
-      opacity:1!important; font-weight:750!important;
-      border-radius:10px!important; box-shadow:0 2px 10px rgba(0,0,0,.12)!important;
-    }
-    .stApp [data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] button *,
-    .stApp [data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] [data-testid^="stBaseButton"] * {
-      color:#ffffff!important; -webkit-text-fill-color:#ffffff!important;
-      fill:currentColor!important; opacity:1!important;
-    }
-    .stApp [data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] button:hover {
-      background:#6042cb!important;border-color:#d6ceff!important;
-    }
-    .stApp [data-testid="stSidebar"] [data-testid="stFileUploaderDropzoneInstructions"] :is(span,small,p,div),
-    .stApp [data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] small {
-      color:#eeebff!important; -webkit-text-fill-color:#eeebff!important; opacity:1!important;
-    }
-    /* LIGHT/DARK SWITCH V3: a styled, native Streamlit button with a persistent, high-contrast track.
-       Unlike the BaseWeb toggle, the pseudo-elements are stable across Streamlit versions. */
-    .stApp .st-key-theme_toggle_control button,
-    .stApp .st-key-theme_toggle_control button[kind="secondary"] {
-      position:relative!important; display:flex!important; align-items:center!important;
-      justify-content:flex-start!important; width:100%!important; min-width:168px!important;
-      height:43px!important; padding:9px 12px 9px 58px!important;
-      border-radius:999px!important; background:var(--card)!important;
-      border:1px solid var(--line)!important;
-      color:var(--text)!important; -webkit-text-fill-color:var(--text)!important;
-      font-size:12px!important; font-weight:750!important; line-height:1.25!important;
-      box-shadow:0 3px 16px rgba(30,20,90,.045)!important;
-      transition:background-color .32s ease, border-color .32s ease, color .28s ease;
-      cursor:pointer!important;
-    }
-    .stApp .st-key-theme_toggle_control button:hover {
-      border-color:var(--accent)!important; background:var(--card2)!important;
-    }
-    .stApp .st-key-theme_toggle_control button:focus-visible {
-      outline:3px solid var(--accent)!important;outline-offset:2px!important;
-    }
-    .stApp .st-key-theme_toggle_control button :is(p,span,div) {
-      color:var(--text)!important;-webkit-text-fill-color:var(--text)!important;
-      font-weight:750!important;
-    }
-    .stApp .st-key-theme_toggle_control button::before {
-      content:""!important;position:absolute!important;left:13px!important;top:50%!important;
-      transform:translateY(-50%)!important;width:36px!important;height:21px!important;
-      border-radius:999px!important;background:var(--switch-track-off)!important;
-      border:1px solid rgba(255,255,255,.20)!important;
-      box-shadow:inset 0 1px 2px rgba(0,0,0,.15),0 0 0 1px var(--line)!important;
-      opacity:1!important; transition:background-color .32s ease!important;
-    }
-    .stApp .st-key-theme_toggle_control button::after {
-      content:""!important;position:absolute!important;top:50%!important;
-      left:17px!important;transform:translateY(-50%)!important;
-      width:15px!important;height:15px!important;border-radius:50%!important;
-      background:#ffffff!important;box-shadow:0 1px 3px rgba(0,0,0,.25)!important;
-      transition:left .32s cubic-bezier(.2,.8,.2,1)!important;
-    }
-    .stApp:has(#xray-theme-marker[data-theme="dark"]) .st-key-theme_toggle_control button::before {
-      background:var(--switch-track-on)!important;
-      border-color:#c7baff!important;
-    }
-    .stApp:has(#xray-theme-marker[data-theme="dark"]) .st-key-theme_toggle_control button::after {left:31px!important;}
-
-    /* File uploader: force contrast on every Streamlit upload control, including Batch Uji. */
-    .stApp [data-testid="stFileUploaderDropzone"] {
-      background:var(--card2)!important;border:1px dashed var(--line)!important;
-      border-radius:14px!important;
-    }
-    .stApp [data-testid="stFileUploaderDropzone"] button,
-    .stApp [data-testid="stFileUploaderDropzone"] [data-testid^="stBaseButton"] {
-      background:#6550df!important; background-image:none!important;
-      border:1px solid #6550df!important; border-radius:10px!important;
-      color:#ffffff!important; -webkit-text-fill-color:#ffffff!important;
-      opacity:1!important; font-weight:750!important;
-      box-shadow:0 3px 10px rgba(69,50,147,.18)!important;
-    }
-    .stApp [data-testid="stFileUploaderDropzone"] button :is(p,span,div),
-    .stApp [data-testid="stFileUploaderDropzone"] [data-testid^="stBaseButton"] :is(p,span,div) {
-      color:#ffffff!important;-webkit-text-fill-color:#ffffff!important;
-      opacity:1!important;
-    }
-    .stApp [data-testid="stFileUploaderDropzone"] button svg,
-    .stApp [data-testid="stFileUploaderDropzone"] [data-testid^="stBaseButton"] svg {
-      color:#ffffff!important;stroke:#ffffff!important;
-    }
-    .stApp [data-testid="stFileUploaderDropzone"] button:hover {
-      background:#5236c3!important;border-color:#5236c3!important;
-    }
-    .stApp [data-testid="stFileUploaderDropzoneInstructions"] :is(span,small,p,div),
-    .stApp [data-testid="stFileUploaderDropzone"] small {
-      color:var(--muted)!important;-webkit-text-fill-color:var(--muted)!important;
-      opacity:1!important;
-    }
-    .stApp [data-testid="stSidebar"] [data-testid="stFileUploaderDropzoneInstructions"] :is(span,small,p,div),
-    .stApp [data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] small {
-      color:#eeebff!important;-webkit-text-fill-color:#eeebff!important;
-    }
-    /* Ensure all status-message text remains readable even when Streamlit defaults differ. */
-    .stApp [data-testid="stAlert"] {
-      background:var(--card2)!important;border:1px solid var(--line)!important;
-      color:var(--text)!important;
-    }
-    .stApp [data-testid="stAlert"] :is(p,span,div) {
-      color:var(--text)!important;-webkit-text-fill-color:var(--text)!important;
-    }
-    .batch-empty {
-      display:flex;align-items:center;gap:12px;padding:18px 20px;margin:10px 0 17px;
-      border:1px solid var(--line);border-left:4px solid var(--accent);
-      border-radius:13px;background:var(--card2);color:var(--text)!important;
-      font-size:13px;font-weight:600;line-height:1.6;
-    }
-    .batch-empty .batch-empty-icon {
-      display:grid;place-items:center;flex:0 0 auto;border-radius:50%;
-      color:var(--accent)!important;background:var(--card);width:29px;height:29px;
-      font-size:16px;font-weight:800;
-    }
-    .batch-empty span {color:var(--text)!important;-webkit-text-fill-color:var(--text)!important;}
-    @media(max-width:1000px){.stats{grid-template-columns:repeat(2,minmax(0,1fr));}.hero-visual{width:135px;height:128px;}.hero-visual img{width:105px;height:105px}}
-    @media(max-width:650px){.stApp .block-container{padding-top:4.75rem!important;}
-      .topbar .crumb{font-size:10px;line-height:1.4;}
-      .stApp .st-key-theme_toggle_control button{min-width:145px!important;font-size:11px!important;}
-      .stats{grid-template-columns:1fr 1fr;gap:9px;}.stat-card{padding:12px;min-height:112px;}.stat-value{font-size:19px;}
-      .hero{padding:23px 19px;}.hero-visual{display:none;}.block-container{padding-left:1rem;padding-right:1rem;}.top-pill{display:none;}}
-    </style>
-    """
-    st.markdown(css, unsafe_allow_html=True)
-    st.markdown(
-        f'<span id="xray-theme-marker" data-theme="{theme}" '
-        'style="display:none" aria-hidden="true"></span>',
-        unsafe_allow_html=True,
-    )
 
 
 def heading(title: str, subtitle: str, chip: str = "") -> None:
@@ -662,7 +181,7 @@ def render_stats(ref: np.ndarray, img_name: str, df: pd.DataFrame, theme: str) -
         stat_card("CITRA UJI", f"{ref.shape[1]} × {ref.shape[0]}", img_name, "▣", p["accent"]),
         stat_card("PSNR TERTINGGI", f"{metric_string(best_psnr['PSNR (dB)'])} dB", best_psnr["Metode"], "↗", p["blue"]),
         stat_card("SSIM TERTINGGI", metric_string(best_ssim["SSIM"], 4), best_ssim["Metode"], "◉", p["green"]),
-        stat_card("PROSES TERCEPAT", f"{metric_string(fastest['Waktu (ms)'])} ms", fastest["Metode"], "⚡", p["amber"]),
+        stat_card("WAKTU TERCEPAT (1 UJI)", f"{metric_string(fastest['Waktu (ms)'])} ms", fastest["Metode"], "⚡", p["amber"]),
     ]
     st.markdown('<div class="stats">' + "".join(cards) + '</div>', unsafe_allow_html=True)
 
@@ -749,56 +268,6 @@ def make_histogram_chart(ref, noisy, outputs, theme="light"):
     return fig
 
 
-def before_after_view(before: np.ndarray, after: np.ndarray,
-                      before_label: str, after_label: str, theme: str) -> None:
-    """A standalone interactive wipe slider, using Streamlit's supported HTML component."""
-    if before.shape != after.shape:
-        raise ValueError("Perbandingan hanya mendukung gambar dengan dimensi sama.")
-    p = PALETTES[theme]
-    left = png_b64(before)
-    right = png_b64(after)
-    before_label, after_label = safe_label(before_label), safe_label(after_label)
-    html = '''<!DOCTYPE html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<style>
-  *{box-sizing:border-box} body{margin:0;font-family:Arial,sans-serif;background:transparent}
-  .frame{position:relative;width:100%;height:383px;background:#0d0d1b;border-radius:17px;overflow:hidden;
-     border:1px solid __BORDER__;user-select:none;--split:50%}
-  .frame img{position:absolute;width:100%;height:100%;object-fit:contain;inset:0;pointer-events:none}
-  .frame .after{clip-path:inset(0 calc(100% - var(--split)) 0 0)}
-  .frame .line{position:absolute;top:0;bottom:0;left:var(--split);width:2px;background:#fff;
-     transform:translateX(-50%);pointer-events:none;box-shadow:0 0 11px rgba(0,0,0,.3)}
-  .handle{position:absolute;left:var(--split);top:50%;transform:translate(-50%,-50%);pointer-events:none;
-     width:42px;height:42px;display:grid;place-items:center;background:#fff;border-radius:50%;
-     color:#4c3ac2;font-size:22px;font-weight:bold;box-shadow:0 4px 22px rgba(0,0,0,.3)}
-  .badge{position:absolute;top:16px;z-index:4;color:#fff;background:rgba(18,12,46,.72);border:1px solid rgba(255,255,255,.22);
-     backdrop-filter:blur(8px);padding:9px 13px;border-radius:10px;font-size:11px;font-weight:700;max-width:45%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .badge.left{left:15px}.badge.right{right:15px}
-  .slider{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:ew-resize;z-index:5;margin:0}
-  .below{display:flex;justify-content:space-between;align-items:center;margin:11px 3px;color:__MUTED__;font-size:12px;font-weight:700;gap:10px}
-  .below .tip{font-weight:400;text-align:center;flex:1}
-  @media(max-width:600px){.frame{height:320px}.badge{font-size:10px;padding:7px}}
-</style></head><body>
-<div class="frame" id="comparison">
-  <img src="data:image/png;base64,__BEFORE__" alt="Sebelum" />
-  <img class="after" src="data:image/png;base64,__AFTER__" alt="Sesudah" />
-  <div class="line"></div><div class="handle">‹ ›</div>
-  <div class="badge left">BEFORE · __BEFORE_LABEL__</div><div class="badge right">AFTER · __AFTER_LABEL__</div>
-  <input id="wipe" class="slider" type="range" min="0" max="100" value="50" step="1"
-         aria-label="Geser untuk membandingkan sebelum dan sesudah" />
-</div>
-<div class="below"><span>◀ SEBELUM</span><span class="tip">Geser pembatas atau gunakan tombol panah keyboard</span><span>SESUDAH ▶</span></div>
-<script>
-const range = document.querySelector('#wipe');
-const frame = document.querySelector('#comparison');
-range.addEventListener('input', () => frame.style.setProperty('--split',range.value+'%'));
-</script></body></html>'''
-    for marker, val in {
-        "__BORDER__": p["line"], "__MUTED__": p["muted"],
-        "__BEFORE__": left, "__AFTER__": right,
-        "__BEFORE_LABEL__": before_label, "__AFTER_LABEL__": after_label,
-    }.items():
-        html = html.replace(marker, val)
-    components.html(html, height=433, scrolling=False)
 
 
 def selected_metrics_panel(method: str, metrics: dict, noise: str) -> None:
@@ -839,19 +308,22 @@ def sidebar_controls(samples: list[Path]) -> dict | None:
         input_mode = st.radio("Sumber citra", ["Citra Contoh", "Upload Sendiri"], label_visibility="collapsed")
         uploaded, chosen_sample = None, None
         if input_mode == "Upload Sendiri":
-            uploaded = st.file_uploader("Upload X-Ray (PNG/JPG)", type=["png", "jpg", "jpeg"],
-                                        help="Maksimum 20 MB per file. Citra dikonversi ke grayscale 8-bit.")
+            uploaded = st.file_uploader("Upload X-Ray (PNG/JPG/DICOM opsional)", type=["png", "jpg", "jpeg", "dcm"],
+                                        help="Maksimum 20 MB per file. DICOM membutuhkan pydicom; input diubah ke grayscale 8-bit untuk eksperimen non-klinis.")
         else:
             chosen_sample = st.selectbox("Pilih citra contoh", samples,
                                          format_func=lambda path: path.stem.replace("sample_xray_", "").replace("_", " ").title())
         st.markdown('<div class="sidebar-group">02 &nbsp; / &nbsp; SIMULASI DERAU</div>', unsafe_allow_html=True)
-        noise_name = st.selectbox("Jenis derau", ["Gaussian", "Salt-and-Pepper", "Tanpa Derau"])
+        preset = st.selectbox("Preset eksperimen", ["Custom", "Gaussian Ringan", "Gaussian Berat", "Salt-and-Pepper Ringan", "Salt-and-Pepper Berat", "Kontras Rendah"], help="Pilih preset atau Custom untuk mengatur semuanya sendiri.")
+        default_noise = "Salt-and-Pepper" if preset.startswith("Salt-and-Pepper") else ("Tanpa Derau" if preset == "Kontras Rendah" else "Gaussian")
+        noise_choices = ["Gaussian", "Salt-and-Pepper", "Tanpa Derau"]
+        noise_name = st.selectbox("Jenis derau", noise_choices, index=noise_choices.index(default_noise), key=f"noise_type_{preset}")
         noise_map = {"Gaussian": "gaussian", "Salt-and-Pepper": "salt_pepper", "Tanpa Derau": "none"}
         noise_type = noise_map[noise_name]
         if noise_type == "gaussian":
-            noise_level = st.slider("Intensitas · Sigma", 5.0, 60.0, 20.0, 1.0)
+            noise_level = st.slider("Intensitas · Sigma", 5.0, 60.0, 5.0 if preset == "Gaussian Ringan" else (40.0 if preset == "Gaussian Berat" else 20.0), 1.0, key=f"sigma_{preset}")
         elif noise_type == "salt_pepper":
-            noise_level = st.slider("Rasio piksel berderau", 0.01, 0.25, 0.05, 0.01, format="%.2f")
+            noise_level = st.slider("Rasio piksel berderau", 0.01, 0.25, 0.01 if preset.endswith("Ringan") else (0.15 if preset.endswith("Berat") else 0.05), 0.01, format="%.2f", key=f"salt_{preset}")
         else:
             noise_level = 0.0
             st.caption("Tidak ada derau sintetis yang ditambahkan.")
@@ -877,7 +349,7 @@ def sidebar_controls(samples: list[Path]) -> dict | None:
         return None
     try:
         if uploaded is not None:
-            ref_img = load_gray_bytes(uploaded.getvalue())
+            ref_img = load_gray_bytes(uploaded.getvalue(), uploaded.name)
             img_name = uploaded.name
         else:
             stat = chosen_sample.stat()
@@ -910,6 +382,28 @@ def render_visual_tab(ref, noisy, outputs, metrics_map, img_name, noise_type, th
         before_after_view(before_options[before_name], outputs[selected]["image"], before_name, selected, theme)
     with right:
         selected_metrics_panel(selected, metrics_map, noise_type)
+    with st.expander("🔎 ROI zoom & peta perbedaan (piksel)"):
+        cx, cy, size = st.columns(3)
+        with cx: roi_x = st.slider("Pusat ROI X (%)", 0, 100, 50, key="roi_x")
+        with cy: roi_y = st.slider("Pusat ROI Y (%)", 0, 100, 50, key="roi_y")
+        with size: roi_size = st.slider("Ukuran ROI (%)", 10, 60, 30, key="roi_size")
+        h,w=ref.shape
+        span_x=max(8,round(w*roi_size/100));span_y=max(8,round(h*roi_size/100))
+        x1=max(0,min(w-span_x,round(w*roi_x/100)-span_x//2))
+        y1=max(0,min(h-span_y,round(h*roi_y/100)-span_y//2))
+        crop=(slice(y1,y1+span_y),slice(x1,x1+span_x))
+        before=before_options[before_name];after=outputs[selected]["image"]
+        diff=cv2.absdiff(before,after)
+        d1,d2,d3=st.columns(3)
+        with d1:st.image(before[crop],caption=f"Sebelum: {before_name}",width="stretch",clamp=True)
+        with d2:st.image(after[crop],caption=f"Setelah: {selected}",width="stretch",clamp=True)
+        with d3:st.image(cv2.applyColorMap(np.clip(diff[crop].astype(np.float32)*4,0,255).astype(np.uint8),cv2.COLORMAP_INFERNO),channels="BGR",caption="Selisih piksel ×4 (visualisasi)",width="stretch")
+        st.caption(f"Piksel berubah: {100*np.mean(before!=after):.2f}% · Rata-rata selisih: {float(np.mean(diff)):.2f}/255. Peta ×4 bukan metrik fidelitas.")
+        if "Citra Berderau" in before_options:
+            initial_psnr=metrics_map['Citra Berderau']['PSNR (dB)']
+            delta_psnr=metrics_map[selected]['PSNR (dB)']-initial_psnr
+            delta_txt=f"{delta_psnr:+.2f} dB" if np.isfinite(delta_psnr) else "— (PSNR tak hingga)"
+            st.caption(f"ΔPSNR {delta_txt} · ΔSSIM {metrics_map[selected]['SSIM']-metrics_map['Citra Berderau']['SSIM']:+.4f} terhadap citra berderau")
     heading("Galeri Hasil Pemrosesan", "Lima visual disusun agar perubahan tekstur dan kontras mudah dibandingkan.")
     gallery = [
         ("Citra Asli", ref), ("Citra Berderau", noisy),
@@ -960,7 +454,7 @@ def render_batch_tab(cfg, theme):
     st.markdown('<div class="note-strip">Setiap citra asli diperlakukan sebagai referensi sebelum penambahan '
                 'derau sintetis. Rata-rata dan standar deviasi ditampilkan per metode. '
                 'Nama dan asal dataset harus didokumentasikan secara terpisah.</div>', unsafe_allow_html=True)
-    batch_files = st.file_uploader("Pilih beberapa citra PNG/JPG", type=["png", "jpg", "jpeg"],
+    batch_files = st.file_uploader("Pilih beberapa citra PNG/JPG/DICOM", type=["png", "jpg", "jpeg", "dcm"],
                                    accept_multiple_files=True, key="batch_files")
     if not batch_files:
         st.markdown(
@@ -974,7 +468,7 @@ def render_batch_tab(cfg, theme):
         progress = st.progress(0)
         for i, f in enumerate(batch_files):
             try:
-                original = load_gray_bytes(f.getvalue())
+                original = load_gray_bytes(f.getvalue(), f.name)
                 noisy = apply_noise(original, noise_type=cfg["noise_type"],
                                     intensity=cfg["noise_level"], seed=cfg["seed"])
                 outputs = run_all_methods(noisy, **cfg["filter_params"])
@@ -989,10 +483,10 @@ def render_batch_tab(cfg, theme):
         st.session_state["batch_result"] = {"rows": rows, "errors": issues,
                                              "signature": (cfg["noise_type"], cfg["noise_level"],
                                                            cfg["seed"], tuple(cfg["filter_params"].items()),
-                                                           tuple((f.name, f.size) for f in batch_files))}
+                                                           tuple((f.name, hashlib.sha256(f.getvalue()).hexdigest()) for f in batch_files))}
     result = st.session_state.get("batch_result")
     signature = (cfg["noise_type"], cfg["noise_level"], cfg["seed"],
-                 tuple(cfg["filter_params"].items()), tuple((f.name, f.size) for f in batch_files))
+                 tuple(cfg["filter_params"].items()), tuple((f.name, hashlib.sha256(f.getvalue()).hexdigest()) for f in batch_files))
     if result and result["signature"] != signature:
         st.info("Parameter atau daftar berkas berubah. Jalankan evaluasi batch kembali untuk hasil terbaru.")
         return
@@ -1018,6 +512,19 @@ def render_batch_tab(cfg, theme):
     with d2:
         st.download_button("↓ Unduh detail per citra (CSV)", detail.to_csv(index=False).encode("utf-8"),
                            file_name=f"batch_detail_{cfg['noise_type']}.csv", mime="text/csv")
+    export = io.BytesIO()
+    with zipfile.ZipFile(export, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("summary.csv", summary.to_csv(index=False))
+        archive.writestr("detail.csv", detail.to_csv(index=False))
+        archive.writestr("manifest.json", json.dumps({
+            "created_utc": datetime.now(timezone.utc).isoformat(),
+            "noise_type": cfg["noise_type"], "noise_level": cfg["noise_level"],
+            "seed": cfg["seed"], "filter_params": cfg["filter_params"],
+            "files": [{"name": f.name, "sha256": hashlib.sha256(f.getvalue()).hexdigest()} for f in batch_files],
+            "interpretation": "Metrics compare output against reference before synthetic noise; non-clinical"
+        }, ensure_ascii=False, indent=2))
+    st.download_button("↓ Unduh paket batch + metadata (ZIP)", export.getvalue(),
+                       file_name=f"batch_complete_{cfg['noise_type']}.zip", mime="application/zip")
 
 
 @st.cache_data(show_spinner=False, max_entries=24)
@@ -1063,8 +570,30 @@ def cached_histogram_image(ref, noisy, outputs, theme: str) -> bytes:
 
 
 @st.cache_resource(show_spinner=False)
-def load_ai_detector(model_bytes: bytes | None = None) -> XRayGradCAMDetector:
-    return XRayGradCAMDetector(model_bytes=model_bytes)
+def load_ai_detector(model_revision: str = "") -> XRayGradCAMDetector:
+    # Revision key invalidates the model resource cache when weights change.
+    return XRayGradCAMDetector()
+
+
+def model_revision() -> str:
+    if not DEFAULT_MODEL_PATH.exists():
+        return "no-checkpoint"
+    stt = DEFAULT_MODEL_PATH.stat()
+    return f"{stt.st_size}-{stt.st_mtime_ns}"
+
+
+@st.cache_data(show_spinner=False, max_entries=10)
+def cached_ai_prediction(img: np.ndarray, revision: str) -> dict:
+    # Cached prediction excludes UI overlays; transparency changes never recompute Grad-CAM.
+    return load_ai_detector(revision).predict(img, alpha=0.38, view_mode="both")
+
+
+def redraw_detection(img: np.ndarray, prediction: dict, alpha: float, view_mode: str) -> dict:
+    result = dict(prediction)
+    result["overlay"], result["boxes"] = draw_detection_overlay(
+        img, prediction["heatmap"], prediction["label"], prediction["confidence"],
+        view_mode=view_mode, alpha=alpha)
+    return result
 
 
 def make_comparison_3panel_png(panels: list[tuple[str, dict, str]], theme: str = "light") -> bytes:
@@ -1074,7 +603,7 @@ def make_comparison_3panel_png(panels: list[tuple[str, dict, str]], theme: str =
         ax.imshow(res["overlay"])
         ax.axis("off")
         ax.set_title(
-            f"{title}\n{res['label']} ({res['confidence']:.1f}%)\n{sub}",
+            f"{title}\n{res['label']} (skor {res['confidence']:.1f}%)\n{sub}",
             fontsize=9.5,
             fontweight="bold",
             color=p["text"],
@@ -1090,17 +619,22 @@ def make_comparison_3panel_png(panels: list[tuple[str, dict, str]], theme: str =
 def render_autoscan_tab(ref, img_name, seed, theme):
     heading(
         "Analisis Kualitas Otomatis & Pemetaan Fokus",
-        "Unggah foto rontgen dada untuk mendeteksi kondisi derau, menerapkan filter paling sesuai, dan melihat area fokus model klasifikasi.",
+        "Analisis citra yang dipilih di sidebar untuk menilai kondisi derau, menerapkan filter yang sesuai, dan melihat area fokus model klasifikasi.",
         "ANALISIS OTOMATIS",
     )
 
-    c_up, c_mode, c_alpha = st.columns([1.45, 1.25, 0.95], gap="medium")
-    with c_up:
-        quick_upload = st.file_uploader(
-            "Unggah foto rontgen dada (PNG/JPG)",
-            type=["png", "jpg", "jpeg"],
-            key="autoscan_quick_upload",
-        )
+    # Single source of truth: both this tab and the other analysis tabs
+    # consume exactly the image currently selected or uploaded in the sidebar.
+    try:
+        active_img, active_name = resolve_sidebar_image(ref, img_name)
+    except ValueError as exc:
+        st.info(str(exc))
+        return
+    st.caption(f"Citra aktif dari sidebar: **{active_name}** ({active_img.shape[1]}×{active_img.shape[0]} piksel).")
+    if active_name == XRAY_TULANG_SAMPLE.name:
+        st.caption("Asal/lisensi contoh X-Ray toraks belum diverifikasi; hanya untuk demonstrasi teknis non-klinis.")
+
+    c_mode, c_alpha = st.columns([1.35, 0.95], gap="medium")
     with c_mode:
         mode_label = st.radio(
             "Mode tampilan visual",
@@ -1121,19 +655,27 @@ def render_autoscan_tab(ref, img_name, seed, theme):
     view_map = {"Kotak + Peta Warna": "both", "Kotak Fokus": "bbox", "Peta Warna Saja": "heatmap"}
     view_mode = view_map[mode_label]
 
-    active_img = ref
-    active_name = img_name
-    if quick_upload is not None:
-        try:
-            active_img = load_gray_bytes(quick_upload.getvalue())
-            active_name = quick_upload.name
-        except ValueError as exc:
-            st.error(str(exc))
-            return
-
-    detector = load_ai_detector(None)
+    revision = model_revision()
+    detector = load_ai_detector(revision)
     auto_res = auto_enhance_image(active_img)
-    pred = detector.predict(auto_res["enhanced_image"], alpha=alpha, view_mode=view_mode)
+    identity = autoscan_fingerprint(active_img, active_name, revision)
+    # Never show an earlier analysis after a sidebar image or model change.
+    # Changing light/dark mode, heatmap opacity, or visualization mode retains
+    # the result as they do not affect this stable fingerprint.
+    if st.session_state.get("autoscan_active_identity") != identity:
+        st.session_state["autoscan_active_identity"] = identity
+        st.session_state.pop("autoscan_snapshot", None)
+        st.session_state.pop("autoscan_sim_signature", None)
+    if st.button("▶ Jalankan Analisis Otomatis / AI", type="primary", key="run_auto_analysis"):
+        with st.spinner("Menghitung analisis citra dan peta fokus..."):
+            result = cached_ai_prediction(auto_res["enhanced_image"], revision)
+        st.session_state["autoscan_snapshot"] = {"identity": identity, "filter": auto_res["recommended_filter"], "prediction": result}
+    snapshot = st.session_state.get("autoscan_snapshot", {})
+    if snapshot.get("identity") != identity or snapshot.get("filter") != auto_res["recommended_filter"]:
+        st.info("Tekan **Jalankan Analisis Otomatis / AI** untuk memulai. Mengubah tema atau opacity tidak akan menjalankan ulang inferensi.")
+        st.caption(f"Rekomendasi sementara: {auto_res['recommended_filter']} · indikator σ≈{auto_res['sigma_est']}, impuls {auto_res['impulse_ratio']*100:.2f}%, rentang kontras {auto_res['contrast_spread']:.1f}. Ini heuristik, bukan diagnosis.")
+        return
+    pred = redraw_detection(auto_res["enhanced_image"], snapshot["prediction"], alpha, view_mode)
 
     is_alert = "PNEUMONIA" in pred["label"].upper() or "KEPADATAN" in pred["label"].upper()
     badge_bg = "#c2410c" if is_alert else "#047857"
@@ -1150,16 +692,19 @@ def render_autoscan_tab(ref, img_name, seed, theme):
         st.markdown(
             f'<div style="background:{badge_bg};color:#ffffff;padding:18px 20px;border-radius:14px;'
             f'margin-bottom:14px;box-shadow:0 6px 20px rgba(0,0,0,0.12);">'
-            f'<div style="font-size:11px;letter-spacing:1px;font-weight:700;opacity:0.9;">HASIL KLASIFIKASI CITRA (NON-KLINIS)</div>'
+            f'<div style="font-size:11px;letter-spacing:1px;font-weight:700;opacity:0.9;">{("SKOR MODEL EKSPERIMENTAL — BUKAN DIAGNOSIS" if pred["mode"] == "cnn_gradcam" else "ANALISIS INTENSITAS KLASIK — BUKAN KLASIFIKASI")}</div>'
             f'<div style="font-size:25px;font-weight:800;margin-top:4px;line-height:1.15;">{safe_label(pred["label"])}</div>'
-            f'<div style="font-size:14px;margin-top:6px;opacity:0.95;">Skor Keyakinan: <b>{pred["confidence"]:.1f}%</b> · Waktu Proses {pred["elapsed_ms"]:.1f} ms</div>'
+            f'<div style="font-size:14px;margin-top:6px;opacity:0.95;">{("Skor softmax model (belum terkalibrasi)" if pred["mode"] == "cnn_gradcam" else "Skor heuristik kestabilan lokal (bukan probabilitas penyakit)")}: <b>{pred["confidence"]:.1f}%</b> · Waktu Proses {pred["elapsed_ms"]:.1f} ms</div>'
             f'</div>',
             unsafe_allow_html=True,
         )
 
-        st.markdown("**Distribusi Probabilitas:**")
-        for cls_name, pct in pred["probs"].items():
-            st.progress(min(max(int(round(pct)), 0), 100), text=f"{cls_name}: {pct:.1f}%")
+        if pred["mode"] == "cnn_gradcam":
+            st.markdown("**Skor softmax per kelas (belum dikalibrasi):**")
+            for cls_name, pct in pred["probs"].items():
+                st.progress(min(max(int(round(pct)), 0), 100), text=f"{cls_name}: {pct:.1f}%")
+        else:
+            st.caption("Mode fallback tidak memprediksi Normal/Pneumonia dan tidak menghasilkan probabilitas penyakit.")
 
         st.markdown(
             f'<div class="note-strip" style="margin-top:14px;">'
@@ -1192,10 +737,10 @@ def render_autoscan_tab(ref, img_name, seed, theme):
     with sim_col2:
         run_sim = st.button("▶ Jalankan Simulasi Pemulihan", type="primary", width="stretch", key="btn_run_sim")
 
+    attack_signature = hashlib.sha256(f"{identity}|{attack_choice}|{seed}".encode()).hexdigest()
     if run_sim:
-        st.session_state["autoscan_sim_active"] = True
-
-    if st.session_state.get("autoscan_sim_active", False):
+        st.session_state["autoscan_sim_signature"] = attack_signature
+    if st.session_state.get("autoscan_sim_signature") == attack_signature:
         if "Salt-and-Pepper" in attack_choice:
             n_type, n_lvl, atk_lbl = "salt_pepper", 0.05, "Salt-and-Pepper 5%"
         else:
@@ -1208,9 +753,10 @@ def render_autoscan_tab(ref, img_name, seed, theme):
         m_noisy = evaluate_enhancement(active_img, noisy_img, 0.0)
         m_recov = evaluate_enhancement(active_img, recovered_img, recovered_info["filter_ms"])
 
-        pred_clean = detector.predict(active_img, alpha=alpha, view_mode=view_mode)
-        pred_noisy = detector.predict(noisy_img, alpha=alpha, view_mode=view_mode)
-        pred_recov = detector.predict(recovered_img, alpha=alpha, view_mode=view_mode)
+        with st.spinner("Memproses tiga tahap analisis (hasil di-cache)..."):
+            pred_clean = redraw_detection(active_img, cached_ai_prediction(active_img, revision), alpha, view_mode)
+            pred_noisy = redraw_detection(noisy_img, cached_ai_prediction(noisy_img, revision), alpha, view_mode)
+            pred_recov = redraw_detection(recovered_img, cached_ai_prediction(recovered_img, revision), alpha, view_mode)
 
         p1, p2, p3 = st.columns(3, gap="medium")
         panels = [
@@ -1222,7 +768,7 @@ def render_autoscan_tab(ref, img_name, seed, theme):
             with col:
                 st.markdown(f'<div class="gallery-label">{safe_label(title)}</div>', unsafe_allow_html=True)
                 st.image(res["overlay"], width="stretch", clamp=True)
-                st.caption(f"**{res['label']}** ({res['confidence']:.1f}%) — {sub}")
+                st.caption(f"**{res['label']}** (skor {'softmax' if res['mode']=='cnn_gradcam' else 'heuristik'}: {res['confidence']:.1f}%) — {sub}")
 
         st.download_button(
             "↓ Unduh Hasil Perbandingan 3 Tahap (PNG)",
@@ -1237,6 +783,7 @@ def render_autoscan_tab(ref, img_name, seed, theme):
     if eval_csv.exists():
         with st.expander("Ringkasan Evaluasi pada Dataset Uji Publik (Accuracy, Precision, Recall, F1 & Confusion Matrix)"):
             st.dataframe(pd.read_csv(eval_csv), width="stretch", hide_index=True)
+            st.caption("Hasil CSV ini berasal dari evaluasi terdahulu. Specificity, FPR, balanced accuracy, ROC-AUC, serta validasi kalibrasi tidak dapat dihitung ulang tanpa label dan prediksi tiap sampel. Gunakan skrip scripts/evaluate_ai_predictions.py dengan data per sampel.")
             if eval_cm.exists():
                 st.image(str(eval_cm), width="stretch")
 
@@ -1247,58 +794,9 @@ def render_autoscan_tab(ref, img_name, seed, theme):
     )
 
 
-def render_guide_tab():
-    heading(
-        "Panduan Penggunaan & Kamus Istilah",
-        "Penjelasan singkat dengan bahasa sehari-hari agar alur pengolahan citra mudah diikuti oleh siapa saja.",
-        "PANDUAN",
-    )
 
-    c1, c2, c3 = st.columns(3, gap="medium")
-    with c1:
-        st.markdown(
-            '<div class="note-strip"><b>Langkah 1 — Pilih atau Unggah Citra</b><br>'
-            'Gunakan foto rontgen dada bawaan atau unggah berkas PNG/JPG Anda sendiri. '
-            'Citra otomatis diubah ke format keabuan (grayscale 8-bit, rentang 0–255).</div>',
-            unsafe_allow_html=True,
-        )
-    with c2:
-        st.markdown(
-            '<div class="note-strip"><b>Langkah 2 — Amati Analisis & Simulasi</b><br>'
-            'Pada tab <b>Analisis Otomatis</b>, sistem menilai apakah citra bersih atau berderau, '
-            'memilih filter yang sesuai, lalu menampilkan peta fokus Grad-CAM.</div>',
-            unsafe_allow_html=True,
-        )
-    with c3:
-        st.markdown(
-            '<div class="note-strip"><b>Langkah 3 — Eksplorasi Parameter Manual</b><br>'
-            'Buka tab <b>Perbandingan Filter</b>, <b>Metrik &amp; Grafik</b>, dan <b>Histogram</b> '
-            'untuk mengubah slider parameter di sidebar dan mengunduh hasil uji (PNG/CSV).</div>',
-            unsafe_allow_html=True,
-        )
 
-    st.markdown("### Kamus Istilah Ringkas")
-    glossary = pd.DataFrame([
-        ("Derau Gaussian (sigma)", "Gangguan berupa bintik halus merata seperti pasir. Makin besar nilai sigma, makin kabur/berpasir gambarnya."),
-        ("Derau Salt-and-Pepper", "Gangguan berupa titik putih pekat (255) dan hitam pekat (0) yang muncul acak pada persentase piksel tertentu."),
-        ("Random Seed (42)", "Kunci acak agar pola derau yang dihasilkan selalu sama persis setiap pengujian diulang sehingga perbandingan tetap adil."),
-        ("Median Filter (ksize)", "Mengambil nilai tengah dalam kotak piksel (misal 5×5). Sangat efektif membuang titik hitam-putih Salt-and-Pepper."),
-        ("Bilateral Filter (d, sigma)", "Menghaluskan area berderau berdasarkan kedekatan jarak dan kemiripan warna sekaligus, sehingga tepi tulang tetap tajam."),
-        ("CLAHE (clipLimit, grid)", "Memperbaiki kontras secara lokal per petak gambar. Cocok untuk citra pudar/kontras rendah, namun bukan peredam derau utama."),
-        ("PSNR (dB)", "Mengukur kebersihan sinyal citra hasil terhadap citra asli. Semakin tinggi nilainya (misal >30 dB), semakin baik."),
-        ("SSIM (0 sampai 1)", "Mengukur kemiripan struktur, tepi, dan terang-gelap menurut mata manusia. Semakin mendekati 1,0 semakin mirip citra asli."),
-        ("MSE", "Rata-rata kuadrat kesalahan nilai piksel terhadap citra asli. Semakin kecil (mendekati 0), semakin sedikit kesalahannya."),
-        ("Grad-CAM & Kotak Fokus", "Peta warna yang menunjukkan bagian mana dari citra yang paling memengaruhi keputusan model klasifikasi MobileNetV2."),
-    ], columns=["Istilah / Parameter", "Penjelasan Sederhana"])
-    st.dataframe(glossary, width="stretch", hide_index=True)
 
-    st.markdown("### Ringkasan Pemilihan Filter")
-    cheat = pd.DataFrame([
-        ("Bintik hitam-putih tajam (Salt-and-Pepper)", "Median Filter", "Nilai tengah otomatis menyingkirkan piksel ekstrem 0 dan 255."),
-        ("Bintik pasir halus merata (Gaussian)", "Bilateral Filter", "Menghaluskan derau tanpa mengaburkan batas struktur tulang."),
-        ("Gambar pudar / kontras rendah (tanpa derau berat)", "CLAHE", "Memperjelas detail gelap-terang secara adaptif di tiap petak lokal."),
-    ], columns=["Kondisi Citra", "Filter yang Disarankan", "Alasan Singkat"])
-    st.dataframe(cheat, width="stretch", hide_index=True)
 
 
 def main():
@@ -1313,8 +811,12 @@ def main():
 
     dashboard_toolbar()
     if cfg is None:
-        heading("Mulai dari Citra X-Ray", "Unggah citra PNG/JPG melalui sidebar untuk memulai analisis.")
-        st.info("Belum ada citra yang dipilih. Anda juga dapat memilih citra contoh dari panel sebelah kiri.")
+        # Clear previous outputs while no sidebar image is active, so a stale
+        # analysis cannot reappear after an empty or invalid upload.
+        st.session_state.pop("autoscan_snapshot", None)
+        st.session_state.pop("autoscan_sim_signature", None)
+        st.session_state.pop("autoscan_active_identity", None)
+        st.info("Belum ada citra aktif. Pilih **Citra Contoh** atau gunakan **Upload Sendiri** di sidebar untuk memulai, termasuk Analisis Otomatis.")
         return
 
     ref = cfg["ref"]
@@ -1343,7 +845,7 @@ def main():
     with tab_b:
         render_batch_tab(cfg, theme)
     with tab_g:
-        render_guide_tab()
+        render_guide_tab(heading)
     st.markdown('<div class="small-foot">XRAY CLARITY LAB &nbsp;·&nbsp; Proyek Akhir Pengolahan Citra Digital'
                 ' &nbsp;·&nbsp; Evaluasi Teknis Non-Klinis</div>', unsafe_allow_html=True)
 

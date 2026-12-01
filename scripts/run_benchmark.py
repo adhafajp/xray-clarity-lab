@@ -1,131 +1,150 @@
-import sys
-from pathlib import Path
+"""Reproducible *classical* filtering benchmark.
 
+Independent image-level quality records are NOT duplicated across timing repeats.
+DICOM/unknown-provenance examples are excluded by default. Use --include-extra
+only after verifying their provenance and redistribution terms.
+"""
+from __future__ import annotations
+import argparse
+import hashlib
+import json
+import os
+import platform
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
 import cv2
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
 
-ROOT = Path(__file__).resolve().parent.parent
-WARMUP_RUNS = 1
-MEASURED_RUNS = 5
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
-
-from src.filters import run_all_methods
+ROOT=Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:sys.path.insert(0,str(ROOT))
+from src.filters import run_all_methods, apply_median_filter, apply_bilateral_filter, apply_clahe
 from src.metrics import evaluate_enhancement
+from src.advanced import combined_pipeline, supplemental_metrics
 from src.noise import apply_noise
-from src.sample_generator import create_default_samples
 
+WARMUP_RUNS=1
+MEASURED_RUNS=5
 
-def save_grid(ref, noisy, outputs, metrics_map, title, out_path):
-    items = [
-        ("Citra Asli", ref, None),
-        ("Berderau", noisy, metrics_map["Citra Berderau"]),
-        ("Median Filter", outputs["Median Filter"]["image"], metrics_map["Median Filter"]),
-        ("Bilateral Filter", outputs["Bilateral Filter"]["image"], metrics_map["Bilateral Filter"]),
-        ("CLAHE", outputs["CLAHE"]["image"], metrics_map["CLAHE"]),
-    ]
-    fig, axes = plt.subplots(1, 5, figsize=(17, 4), dpi=150)
-    for ax, (label, img, m) in zip(axes, items):
-        ax.imshow(img, cmap="gray", vmin=0, vmax=255)
-        ax.axis("off")
-        if m is None:
-            ax.set_title(label, fontsize=11, fontweight="bold")
-        else:
-            ax.set_title(f"{label}\nPSNR: {m['PSNR (dB)']:.2f} dB | SSIM: {m['SSIM']:.4f}", fontsize=9.5)
-    fig.suptitle(title, fontsize=12, fontweight="bold", y=1.02)
-    fig.tight_layout()
-    fig.savefig(out_path, bbox_inches="tight")
-    plt.close(fig)
+def image_paths(data_dir:Path, include_extra:bool)->list[Path]:
+    paths=sorted(p for p in data_dir.glob("sample_xray_*.png") if p.is_file())
+    if include_extra:
+        paths+=sorted(p for p in data_dir.iterdir() if p.suffix.lower() in (".jpg",".jpeg") and p.is_file())
+    return paths
 
+def scenarios(multilevel:bool):
+    if multilevel:
+        return [(f"Gaussian (sigma={x})","gaussian",float(x)) for x in (5,10,20,30,40)] + [
+            (f"Salt-and-Pepper ({int(x*100)}%)","salt_pepper",x) for x in (.01,.03,.05,.10,.15)]
+    return [("Gaussian (sigma=20)","gaussian",20.0),("Salt-and-Pepper (5%)","salt_pepper",.05)]
 
-def save_chart(df_sum, out_path):
-    scenarios = df_sum["Skenario"].unique().tolist()
-    methods = ["Citra Berderau", "Median Filter", "Bilateral Filter", "CLAHE"]
-    colors = ["#6c757d", "#1f77b4", "#2ca02c", "#ff7f0e"]
+def methods(image:np.ndarray, include_pipeline=False):
+    m=run_all_methods(image)
+    if include_pipeline:
+        for name in ("Median → CLAHE","Bilateral → CLAHE"):
+            out,ms=combined_pipeline(image,name)
+            m[name]={"image":out,"elapsed_ms":ms}
+    return m
 
-    fig, axes = plt.subplots(len(scenarios), 2, figsize=(13, 4.2 * len(scenarios)), dpi=150)
-    if len(scenarios) == 1:
-        axes = [axes]
+def timing_call(img:np.ndarray,name:str):
+    if name=="Median Filter":return apply_median_filter(img)
+    if name=="Bilateral Filter":return apply_bilateral_filter(img)
+    if name=="CLAHE":return apply_clahe(img)
+    if name in ("Median → CLAHE","Bilateral → CLAHE"):
+        return combined_pipeline(img,name)
+    raise ValueError(name)
 
-    for i, scen in enumerate(scenarios):
-        sub = df_sum[df_sum["Skenario"] == scen].set_index("Metode").reindex(methods)
-        for j, (col, ylabel) in enumerate([("PSNR_mean", "PSNR (dB)"), ("SSIM_mean", "SSIM")]):
-            ax = axes[i][j]
-            bars = ax.bar(methods, sub[col], color=colors, width=0.55)
-            ax.set_title(f"{scen} - {ylabel}", fontsize=11)
-            ax.tick_params(axis="x", rotation=15, labelsize=9)
-            ax.grid(axis="y", linestyle="--", alpha=0.35)
-            for bar in bars:
-                val = bar.get_height()
-                txt = f"{val:.4f}" if col == "SSIM_mean" else f"{val:.2f}"
-                ax.text(bar.get_x() + bar.get_width() / 2, val, txt, ha="center", va="bottom", fontsize=8.5)
+def save_grid(ref,noisy,outs,mm,title,out_path):
+    items=[("Asli",ref,None),("Berderau",noisy,mm["Citra Berderau"])] + [(k,v["image"],mm[k]) for k,v in outs.items()]
+    fig, axes=plt.subplots(1,len(items),figsize=(3.2*len(items),3.6),dpi=120)
+    for ax,(label,img,m) in zip(axes,items):
+        ax.imshow(img,cmap="gray",vmin=0,vmax=255);ax.axis("off")
+        ax.set_title(label if m is None else f"{label}\nPSNR {m['PSNR (dB)']:.2f} dB\nSSIM {m['SSIM']:.3f}",fontsize=9)
+    fig.suptitle(title,fontsize=11);fig.tight_layout();fig.savefig(out_path,bbox_inches="tight");plt.close(fig)
 
-    fig.tight_layout()
-    fig.savefig(out_path, bbox_inches="tight")
-    plt.close(fig)
+def save_chart(summary:pd.DataFrame,path:Path):
+    scenarios_unique=list(summary["Skenario"].unique())
+    fig,axes=plt.subplots(len(scenarios_unique),2,figsize=(13,3.8*len(scenarios_unique)),dpi=120,squeeze=False)
+    for i,s in enumerate(scenarios_unique):
+        sub=summary[summary["Skenario"]==s]
+        for j,col in enumerate(("PSNR_mean","SSIM_mean")):
+            vals=sub[col].to_numpy()
+            axes[i,j].bar(range(len(sub)),vals,color="#6954e8")
+            axes[i,j].set_xticks(range(len(sub)),sub["Metode"],rotation=25,ha="right",fontsize=8)
+            axes[i,j].set_title(f"{s} — {col.split('_')[0]}")
+            axes[i,j].grid(axis="y",alpha=.2)
+    fig.tight_layout();fig.savefig(path,bbox_inches="tight");plt.close(fig)
 
+def main(argv=None):
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--multilevel",action="store_true",help="5 Gaussian + 5 impuls levels")
+    parser.add_argument("--include-extra",action="store_true",help="Include JPG whose provenance must be verified")
+    parser.add_argument("--pipelines",action="store_true",help="Also benchmark two denoise→CLAHE pipelines")
+    parser.add_argument("--repeats",type=int,default=MEASURED_RUNS)
+    parser.add_argument("--seed",type=int,default=42)
+    parser.add_argument("--output-dir",type=Path,default=ROOT/"results")
+    args=parser.parse_args(argv)
+    if not 1<=args.repeats<=100:
+        parser.error("repeats harus 1..100")
+    out=args.output_dir;out.mkdir(parents=True,exist_ok=True)
+    files=image_paths(ROOT/"data"/"sample_xray",args.include_extra)
+    if not files:parser.error("Tidak ada gambar sintetis yang dapat diuji")
+    quality_rows=[]; timing_rows=[];first_grid=set()
+    for sc,n_type,lv in scenarios(args.multilevel):
+        for path in files:
+            ref=cv2.imread(str(path),cv2.IMREAD_GRAYSCALE)
+            if ref is None:continue
+            noisy=apply_noise(ref,noise_type=n_type,intensity=lv,seed=args.seed)
+            outputs=methods(noisy,args.pipelines)
+            mm={"Citra Berderau":evaluate_enhancement(ref,noisy,0.0)}
+            mm.update({name:evaluate_enhancement(ref, item["image"],0.0) for name,item in outputs.items()})
+            for name,img in [("Citra Berderau",noisy)]+[(n,v["image"]) for n,v in outputs.items()]:
+                quality_rows.append({"Skenario":sc,"Citra":path.name,"Metode":name,
+                                     "Seed":args.seed,"Tingkat Derau":lv,
+                                     **{k:v for k,v in mm[name].items() if k != "Waktu (ms)"},
+                                     **supplemental_metrics(ref,img)})
+            for name in outputs:
+                for _ in range(WARMUP_RUNS):timing_call(noisy,name)
+                for i in range(args.repeats):
+                    _,elapsed=timing_call(noisy,name)
+                    timing_rows.append({"Skenario":sc,"Citra":path.name,"Metode":name,
+                                        "Pengulangan":i+1,"Waktu (ms)":round(elapsed,6)})
+            if sc not in first_grid and not args.multilevel:
+                save_grid(ref,noisy,outputs,mm,sc,out/f"comparison_grid_{n_type}.png")
+                first_grid.add(sc)
+    q=pd.DataFrame(quality_rows);t=pd.DataFrame(timing_rows)
+    q.to_csv(out/"benchmark_detail.csv",index=False)
+    t.to_csv(out/"benchmark_timing.csv",index=False)
+    # Average timing *within each image*, then across independent images.
+    t_per_image=t.groupby(["Skenario","Citra","Metode"],as_index=False)["Waktu (ms)"].agg(["mean","std"]).reset_index()
+    t_per_image.to_csv(out/"benchmark_timing_per_image.csv",index=False)
+    group_cols=["Skenario","Metode"]
+    stats=q.groupby(group_cols,sort=False)[["PSNR (dB)","SSIM","MSE","Kontras RMS","Entropi (bit)","Tenengrad","Korelasi Tepi"]].agg(["mean","std"])
+    stats.columns=[f"{a.split(' ')[0]}_{b}" for a,b in stats.columns]
+    summary=stats.reset_index()
+    tp=t_per_image.groupby(group_cols,sort=False)["mean"].agg(["mean","std"]).reset_index().rename(columns={"mean":"Waktu_mean","std":"Waktu_std"})
+    summary=summary.merge(tp,on=group_cols,how="left")
+    summary["Jumlah_Citra"]=len(files)
+    summary=summary.round(5)
+    summary.to_csv(out/"benchmark_summary.csv",index=False)
+    if not args.multilevel:save_chart(summary,out/"metrics_chart.png")
+    manifest={"timestamp_utc":datetime.now(timezone.utc).isoformat(),"python":sys.version.split()[0],
+              "os":platform.platform(),"cpu":platform.processor() or "unknown",
+              "logical_cpu_count":os.cpu_count(),"opencv":cv2.__version__,
+              "numpy":np.__version__,"pandas":pd.__version__,"matplotlib":matplotlib.__version__,
+              "seed":args.seed,"repeats":args.repeats,"warmup":WARMUP_RUNS,
+              "multilevel":args.multilevel,"include_extra":args.include_extra,
+              "pipelines":args.pipelines,"image_count":len(files),"images":{
+                  p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in files},
+              "disclaimer":"Unknown-provenance JPG excluded unless --include-extra; no clinical validation."}
+    (out/"experiment_manifest.json").write_text(json.dumps(manifest,ensure_ascii=False,indent=2),encoding="utf-8")
+    print(f"Quality records: {len(q)}, timing records: {len(t)}, images: {len(files)}")
+    print(summary.to_string(index=False))
+    return summary
 
-def main():
-    data_dir = ROOT / "data" / "sample_xray"
-    out_dir = ROOT / "results"
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    images = sorted(data_dir.glob("*.png")) + sorted(data_dir.glob("*.jpg"))
-    if not images:
-        images = create_default_samples(data_dir)
-
-    scenarios = [
-        ("Gaussian (sigma=20)", "gaussian", 20.0),
-        ("Salt-and-Pepper (5%)", "salt_pepper", 0.05),
-    ]
-
-    rows = []
-    for scen_name, n_type, intensity in scenarios:
-        for idx, path in enumerate(images):
-            ref = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
-            if ref is None:
-                continue
-            noisy = apply_noise(ref, noise_type=n_type, intensity=intensity, seed=42)
-            for _ in range(WARMUP_RUNS):
-                run_all_methods(noisy)
-            outputs = None
-            for run_idx in range(1, MEASURED_RUNS + 1):
-                outputs = run_all_methods(noisy)
-                metrics_map = {"Citra Berderau": evaluate_enhancement(ref, noisy, 0.0)}
-                for m_name, m_res in outputs.items():
-                    metrics_map[m_name] = evaluate_enhancement(ref, m_res["image"], m_res["elapsed_ms"])
-                for m_name, m_vals in metrics_map.items():
-                    rows.append({"Skenario": scen_name, "Citra": path.name,
-                                 "Pengulangan": run_idx, "Metode": m_name, **m_vals})
-
-            if idx == 0:
-                save_grid(
-                    ref,
-                    noisy,
-                    outputs,
-                    metrics_map,
-                    f"Perbandingan Visual - {scen_name} ({path.name})",
-                    out_dir / f"comparison_grid_{n_type}.png",
-                )
-
-    df_detail = pd.DataFrame(rows)
-    df_detail.to_csv(out_dir / "benchmark_detail.csv", index=False)
-
-    df_sum = (
-        df_detail.groupby(["Skenario", "Metode"], sort=False)[["PSNR (dB)", "SSIM", "MSE", "Waktu (ms)"]]
-        .agg(["mean", "std"])
-        .round(4)
-    )
-    df_sum.columns = [f"{a.split(' ')[0]}_{b}" for a, b in df_sum.columns]
-    df_sum = df_sum.reset_index()
-    df_sum.to_csv(out_dir / "benchmark_summary.csv", index=False)
-
-    save_chart(df_sum, out_dir / "metrics_chart.png")
-    print(df_sum.to_string(index=False))
-
-
-if __name__ == "__main__":
-    main()
+if __name__=="__main__":main()
