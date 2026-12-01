@@ -664,7 +664,7 @@ def render_autoscan_tab(ref, img_name, seed, theme):
         st.session_state["autoscan_active_identity"] = identity
         st.session_state.pop("autoscan_snapshot", None)
         st.session_state.pop("autoscan_sim_signature", None)
-    if st.button("▶ Jalankan Analisis Otomatis / AI", type="primary", key="run_auto_analysis"):
+    if st.button("▶ Mulai Analisis Citra", type="primary", key="run_auto_analysis"):
         with st.spinner("Menghitung analisis citra dan peta fokus..."):
             result = cached_ai_prediction(auto_res["enhanced_image"], revision)
         st.session_state["autoscan_snapshot"] = {"identity": identity, "filter": auto_res["recommended_filter"], "prediction": result}
@@ -726,10 +726,16 @@ def render_autoscan_tab(ref, img_name, seed, theme):
     )
     sim_col1, sim_col2 = st.columns([1.2, 1.0], gap="medium")
     with sim_col1:
-        attack_choice = st.radio(
-            "Jenis gangguan yang diujikan:",
-            ["Salt-and-Pepper (5%)", "Gaussian (sigma = 20)"],
-            horizontal=True,
+        attack_choice = st.selectbox(
+            "Jenis & tingkat gangguan yang diujikan:",
+            [
+                "Salt-and-Pepper Ringan (5%)",
+                "Salt-and-Pepper Berat (15%)",
+                "Salt-and-Pepper Ekstrem (25%)",
+                "Gaussian Sedang (sigma = 20)",
+                "Gaussian Berat (sigma = 45)",
+            ],
+            index=1,
             key="autoscan_attack_choice",
         )
     with sim_col2:
@@ -739,10 +745,14 @@ def render_autoscan_tab(ref, img_name, seed, theme):
     if run_sim:
         st.session_state["autoscan_sim_signature"] = attack_signature
     if st.session_state.get("autoscan_sim_signature") == attack_signature:
-        if "Salt-and-Pepper" in attack_choice:
-            n_type, n_lvl, atk_lbl = "salt_pepper", 0.05, "Salt-and-Pepper 5%"
-        else:
-            n_type, n_lvl, atk_lbl = "gaussian", 20.0, "Gaussian (σ=20)"
+        attack_map = {
+            "Salt-and-Pepper Ringan (5%)": ("salt_pepper", 0.05, "Salt-and-Pepper 5%"),
+            "Salt-and-Pepper Berat (15%)": ("salt_pepper", 0.15, "Salt-and-Pepper 15%"),
+            "Salt-and-Pepper Ekstrem (25%)": ("salt_pepper", 0.25, "Salt-and-Pepper 25%"),
+            "Gaussian Sedang (sigma = 20)": ("gaussian", 20.0, "Gaussian (σ=20)"),
+            "Gaussian Berat (sigma = 45)": ("gaussian", 45.0, "Gaussian (σ=45)"),
+        }
+        n_type, n_lvl, atk_lbl = attack_map[attack_choice]
 
         noisy_img = apply_noise(active_img, noise_type=n_type, intensity=n_lvl, seed=int(seed))
         recovered_info = auto_enhance_image(noisy_img)
