@@ -382,28 +382,6 @@ def render_visual_tab(ref, noisy, outputs, metrics_map, img_name, noise_type, th
         before_after_view(before_options[before_name], outputs[selected]["image"], before_name, selected, theme)
     with right:
         selected_metrics_panel(selected, metrics_map, noise_type)
-    with st.expander("🔎 ROI zoom & peta perbedaan (piksel)"):
-        cx, cy, size = st.columns(3)
-        with cx: roi_x = st.slider("Pusat ROI X (%)", 0, 100, 50, key="roi_x")
-        with cy: roi_y = st.slider("Pusat ROI Y (%)", 0, 100, 50, key="roi_y")
-        with size: roi_size = st.slider("Ukuran ROI (%)", 10, 60, 30, key="roi_size")
-        h,w=ref.shape
-        span_x=max(8,round(w*roi_size/100));span_y=max(8,round(h*roi_size/100))
-        x1=max(0,min(w-span_x,round(w*roi_x/100)-span_x//2))
-        y1=max(0,min(h-span_y,round(h*roi_y/100)-span_y//2))
-        crop=(slice(y1,y1+span_y),slice(x1,x1+span_x))
-        before=before_options[before_name];after=outputs[selected]["image"]
-        diff=cv2.absdiff(before,after)
-        d1,d2,d3=st.columns(3)
-        with d1:st.image(before[crop],caption=f"Sebelum: {before_name}",width="stretch",clamp=True)
-        with d2:st.image(after[crop],caption=f"Setelah: {selected}",width="stretch",clamp=True)
-        with d3:st.image(cv2.applyColorMap(np.clip(diff[crop].astype(np.float32)*4,0,255).astype(np.uint8),cv2.COLORMAP_INFERNO),channels="BGR",caption="Selisih piksel ×4 (visualisasi)",width="stretch")
-        st.caption(f"Piksel berubah: {100*np.mean(before!=after):.2f}% · Rata-rata selisih: {float(np.mean(diff)):.2f}/255. Peta ×4 bukan metrik fidelitas.")
-        if "Citra Berderau" in before_options:
-            initial_psnr=metrics_map['Citra Berderau']['PSNR (dB)']
-            delta_psnr=metrics_map[selected]['PSNR (dB)']-initial_psnr
-            delta_txt=f"{delta_psnr:+.2f} dB" if np.isfinite(delta_psnr) else "— (PSNR tak hingga)"
-            st.caption(f"ΔPSNR {delta_txt} · ΔSSIM {metrics_map[selected]['SSIM']-metrics_map['Citra Berderau']['SSIM']:+.4f} terhadap citra berderau")
     heading("Galeri Hasil Pemrosesan", "Lima visual disusun agar perubahan tekstur dan kontras mudah dibandingkan.")
     gallery = [
         ("Citra Asli", ref), ("Citra Berderau", noisy),
