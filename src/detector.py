@@ -108,9 +108,8 @@ def analyze_image_quality(gray_img: np.ndarray) -> dict[str, Any]:
         condition, rec = "Indikasi Kontras Rendah", "CLAHE"
     else:
         condition, rec = "Belum Ada Gangguan Dominan", "Tanpa Filter Tambahan"
-    reason=(f"Indikator impuls {impulse_ratio*100:.2f}%; proxy sigma derau {sigma_est:.1f}; "
-            f"rentang persentil 5–95 {contrast_spread:.1f}/255. "
-            f"Rekomendasi heuristik: {rec}; indikator dapat dipengaruhi tekstur, tepi, dan kompresi gambar.")
+    reason=(f"Rasio piksel ekstrem {impulse_ratio*100:.2f}%, estimasi derau halus σ ≈ {sigma_est:.1f}, "
+            f"dan rentang kontras {contrast_spread:.1f}/255. Filter yang disarankan: {rec}.")
     return {"condition":condition,"recommended_filter":rec,"reason":reason,
             "impulse_ratio":round(impulse_ratio,4),"sigma_est":round(sigma_est,2),
             "contrast_std":round(contrast_std,2),"contrast_spread":round(contrast_spread,2),

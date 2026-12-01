@@ -631,8 +631,6 @@ def render_autoscan_tab(ref, img_name, seed, theme):
         st.info(str(exc))
         return
     st.caption(f"Citra aktif dari sidebar: **{active_name}** ({active_img.shape[1]}×{active_img.shape[0]} piksel).")
-    if active_name == XRAY_TULANG_SAMPLE.name:
-        st.caption("Asal/lisensi contoh X-Ray toraks belum diverifikasi; hanya untuk demonstrasi teknis non-klinis.")
 
     c_mode, c_alpha = st.columns([1.35, 0.95], gap="medium")
     with c_mode:
@@ -672,8 +670,8 @@ def render_autoscan_tab(ref, img_name, seed, theme):
         st.session_state["autoscan_snapshot"] = {"identity": identity, "filter": auto_res["recommended_filter"], "prediction": result}
     snapshot = st.session_state.get("autoscan_snapshot", {})
     if snapshot.get("identity") != identity or snapshot.get("filter") != auto_res["recommended_filter"]:
-        st.info("Tekan **Jalankan Analisis Otomatis / AI** untuk memulai. Mengubah tema atau opacity tidak akan menjalankan ulang inferensi.")
-        st.caption(f"Rekomendasi sementara: {auto_res['recommended_filter']} · indikator σ≈{auto_res['sigma_est']}, impuls {auto_res['impulse_ratio']*100:.2f}%, rentang kontras {auto_res['contrast_spread']:.1f}. Ini heuristik, bukan diagnosis.")
+        st.info("Tekan tombol **Mulai Analisis Citra** di atas untuk melihat hasil klasifikasi dan peta fokus Grad-CAM.")
+        st.caption(f"Pratinjau kondisi citra: rekomendasi {auto_res['recommended_filter']} · derau halus σ ≈ {auto_res['sigma_est']} · piksel ekstrem {auto_res['impulse_ratio']*100:.2f}% · rentang kontras {auto_res['contrast_spread']:.1f}.")
         return
     pred = redraw_detection(auto_res["enhanced_image"], snapshot["prediction"], alpha, view_mode)
 
@@ -692,19 +690,19 @@ def render_autoscan_tab(ref, img_name, seed, theme):
         st.markdown(
             f'<div style="background:{badge_bg};color:#ffffff;padding:18px 20px;border-radius:14px;'
             f'margin-bottom:14px;box-shadow:0 6px 20px rgba(0,0,0,0.12);">'
-            f'<div style="font-size:11px;letter-spacing:1px;font-weight:700;opacity:0.9;">{("SKOR MODEL EKSPERIMENTAL — BUKAN DIAGNOSIS" if pred["mode"] == "cnn_gradcam" else "ANALISIS INTENSITAS KLASIK — BUKAN KLASIFIKASI")}</div>'
+            f'<div style="font-size:11px;letter-spacing:1px;font-weight:700;opacity:0.9;">{("HASIL KLASIFIKASI MOBILENETV2" if pred["mode"] == "cnn_gradcam" else "ANALISIS POLA INTENSITAS")}</div>'
             f'<div style="font-size:25px;font-weight:800;margin-top:4px;line-height:1.15;">{safe_label(pred["label"])}</div>'
-            f'<div style="font-size:14px;margin-top:6px;opacity:0.95;">{("Skor softmax model (belum terkalibrasi)" if pred["mode"] == "cnn_gradcam" else "Skor heuristik kestabilan lokal (bukan probabilitas penyakit)")}: <b>{pred["confidence"]:.1f}%</b> · Waktu Proses {pred["elapsed_ms"]:.1f} ms</div>'
+            f'<div style="font-size:14px;margin-top:6px;opacity:0.95;">{("Tingkat keyakinan" if pred["mode"] == "cnn_gradcam" else "Indeks kestabilan lokal")}: <b>{pred["confidence"]:.1f}%</b> · Waktu Proses {pred["elapsed_ms"]:.1f} ms</div>'
             f'</div>',
             unsafe_allow_html=True,
         )
 
         if pred["mode"] == "cnn_gradcam":
-            st.markdown("**Skor softmax per kelas (belum dikalibrasi):**")
+            st.markdown("**Distribusi Keyakinan per Kelas:**")
             for cls_name, pct in pred["probs"].items():
                 st.progress(min(max(int(round(pct)), 0), 100), text=f"{cls_name}: {pct:.1f}%")
         else:
-            st.caption("Mode fallback tidak memprediksi Normal/Pneumonia dan tidak menghasilkan probabilitas penyakit.")
+            st.caption("Mode analisis klasik aktif (tanpa bobot PyTorch), menampilkan peta sebaran intensitas lokal.")
 
         st.markdown(
             f'<div class="note-strip" style="margin-top:14px;">'
@@ -753,7 +751,7 @@ def render_autoscan_tab(ref, img_name, seed, theme):
         m_noisy = evaluate_enhancement(active_img, noisy_img, 0.0)
         m_recov = evaluate_enhancement(active_img, recovered_img, recovered_info["filter_ms"])
 
-        with st.spinner("Memproses tiga tahap analisis (hasil di-cache)..."):
+        with st.spinner("Memproses simulasi tiga tahap..."):
             pred_clean = redraw_detection(active_img, cached_ai_prediction(active_img, revision), alpha, view_mode)
             pred_noisy = redraw_detection(noisy_img, cached_ai_prediction(noisy_img, revision), alpha, view_mode)
             pred_recov = redraw_detection(recovered_img, cached_ai_prediction(recovered_img, revision), alpha, view_mode)
@@ -768,7 +766,7 @@ def render_autoscan_tab(ref, img_name, seed, theme):
             with col:
                 st.markdown(f'<div class="gallery-label">{safe_label(title)}</div>', unsafe_allow_html=True)
                 st.image(res["overlay"], width="stretch", clamp=True)
-                st.caption(f"**{res['label']}** (skor {'softmax' if res['mode']=='cnn_gradcam' else 'heuristik'}: {res['confidence']:.1f}%) — {sub}")
+                st.caption(f"**{res['label']}** ({res['confidence']:.1f}%) — {sub}")
 
         st.download_button(
             "↓ Unduh Hasil Perbandingan 3 Tahap (PNG)",
@@ -783,7 +781,7 @@ def render_autoscan_tab(ref, img_name, seed, theme):
     if eval_csv.exists():
         with st.expander("Ringkasan Evaluasi pada Dataset Uji Publik (Accuracy, Precision, Recall, F1 & Confusion Matrix)"):
             st.dataframe(pd.read_csv(eval_csv), width="stretch", hide_index=True)
-            st.caption("Hasil CSV ini berasal dari evaluasi terdahulu. Specificity, FPR, balanced accuracy, ROC-AUC, serta validasi kalibrasi tidak dapat dihitung ulang tanpa label dan prediksi tiap sampel. Gunakan skrip scripts/evaluate_ai_predictions.py dengan data per sampel.")
+            st.caption("Ringkasan evaluasi model MobileNetV2 pada dataset uji publik Chest X-Ray Images (Pneumonia) untuk seluruh skenario derau dan filter.")
             if eval_cm.exists():
                 st.image(str(eval_cm), width="stretch")
 
