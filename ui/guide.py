@@ -1,12 +1,12 @@
-"""Panduan penggunaan lengkap, petunjuk parameter sidebar, rumus metrik, dan kamus istilah."""
+"""Panduan penggunaan lengkap, cara kerja algoritma, parameter sidebar, rumus metrik, dan kamus istilah."""
 import pandas as pd
 import streamlit as st
 
 
 def render_guide_tab(heading):
     heading(
-        "Panduan Penggunaan, Parameter, & Kamus Istilah",
-        "Penjelasan lengkap dengan bahasa sederhana untuk setiap menu, parameter di sidebar kiri, rumus metrik, dan istilah pengolahan citra.",
+        "Panduan Penggunaan, Algoritma, Parameter, & Kamus Istilah",
+        "Penjelasan lengkap dengan bahasa sederhana mengenai cara kerja tiap filter, jenis derau, parameter sidebar kiri, rumus metrik, dan istilah pengolahan citra.",
         "PANDUAN",
     )
 
@@ -33,7 +33,42 @@ def render_guide_tab(heading):
             unsafe_allow_html=True,
         )
 
-    st.markdown("### 1. Petunjuk Lengkap Parameter di Sidebar Kiri")
+    st.markdown("### 1. Mengenal Jenis Derau & Cara Kerja 3 Algoritma Filter")
+    algo_table = pd.DataFrame([
+        (
+            "Derau Gaussian",
+            "Gangguan berupa bintik pasir halus merata (distribusi normal) seperti grain foto di ruang gelap. Makin besar nilai sigma, makin kasar permukaan gambar.",
+            "Menyimulasikan gangguan acak merata untuk menguji kemampuan filter menghaluskan citra tanpa mengaburkan tepi.",
+            "numpy.random.default_rng.normal",
+        ),
+        (
+            "Derau Salt-and-Pepper",
+            "Gangguan impuls berupa titik putih pekat (nilai 255 = garam) dan hitam pekat (nilai 0 = merica) yang muncul acak pada persentase piksel tertentu.",
+            "Menyimulasikan kerusakan piksel ekstrem yang sangat mengganggu tampilan visual dan mudah mengecoh model klasifikasi.",
+            "numpy.random.default_rng.random",
+        ),
+        (
+            "Median Filter",
+            "Filter non-linier yang mengurutkan seluruh piksel di dalam kotak kecil (misal 5×5) lalu mengganti piksel tengah dengan nilai mediannya.",
+            "Sangat ampuh membuang titik hitam-putih Salt-and-Pepper karena nilai ekstrem 0 dan 255 otomatis tergeser ke ujung urutan.",
+            "cv2.medianBlur()",
+        ),
+        (
+            "Bilateral Filter",
+            "Filter penghalus penjaga tepi (edge-preserving) yang merata-ratakan piksel tetangga dengan dua syarat: lokasinya dekat (sigmaSpace) dan warnanya mirip (sigmaColor).",
+            "Terbaik untuk meredam derau pasir halus Gaussian sambil tetap menjaga garis tepi tulang dan batas organ tetap tajam.",
+            "cv2.bilateralFilter()",
+        ),
+        (
+            "CLAHE",
+            "Contrast Limited Adaptive Histogram Equalization: membagi citra menjadi petak-petak kecil (tile grid), lalu meratakan kontras tiap petak dengan batas rem (clip limit).",
+            "Memperjelas kontras lokal pada citra yang pudar/gelap. Bukan peredam derau utama; jika citra masih berderau, bintiknya bisa ikut menonjol.",
+            "cv2.createCLAHE()",
+        ),
+    ], columns=["Derau / Algoritma", "Pengertian & Cara Kerja Sederhana", "Fungsi Utama", "Fungsi Pustaka"])
+    st.dataframe(algo_table, width="stretch", hide_index=True)
+
+    st.markdown("### 2. Petunjuk Lengkap Parameter di Sidebar Kiri")
     st.caption("Gunakan tabel ini sebagai contekan saat menggeser slider di panel sebelah kiri agar langsung paham apa yang berubah pada gambar.")
 
     param_table = pd.DataFrame([
@@ -83,7 +118,7 @@ def render_guide_tab(heading):
             "Derau Gaussian",
             "Intensitas · Sigma (5–60)",
             "20",
-            "Tingkat keparahan bintik pasir halus merata (distribusi normal) yang disuntikkan ke gambar.",
+            "Tingkat keparahan bintik pasir halus merata yang disuntikkan ke gambar.",
             "Sigma kecil (5–10): gangguan ringan. Sigma besar (40–60): gambar sangat berpasir dan batas organ makin kabur.",
         ),
         (
@@ -103,7 +138,7 @@ def render_guide_tab(heading):
     ], columns=["Algoritma / Bagian", "Parameter Sidebar", "Default", "Arti Sederhana", "Efek Jika Nilai Kecil vs Besar"])
     st.dataframe(param_table, width="stretch", hide_index=True)
 
-    st.markdown("### 2. Rumus Ringkas & Cara Membaca Metrik Evaluasi")
+    st.markdown("### 3. Rumus Ringkas & Cara Membaca Metrik Evaluasi")
     metrics_table = pd.DataFrame([
         (
             "MSE (Mean Squared Error)",
@@ -132,7 +167,7 @@ def render_guide_tab(heading):
     ], columns=["Metrik", "Rumus Ringkas", "Patokan Terbaik", "Arti Sederhana"])
     st.dataframe(metrics_table, width="stretch", hide_index=True)
 
-    st.markdown("### 3. Kamus Istilah Penting")
+    st.markdown("### 4. Kamus Istilah Penting")
     glossary = pd.DataFrame([
         ("Grayscale 8-bit", "Format gambar hitam-putih keabuan dengan nilai setiap piksel dari 0 (hitam pekat) hingga 255 (putih terang)."),
         ("Citra Phantom Sintetis", "Gambar X-Ray dada buatan komputer yang 100% bersih dipakai sebagai kunci jawaban (citra acuan) agar PSNR/SSIM bisa diukur objektif."),
@@ -143,7 +178,7 @@ def render_guide_tab(heading):
     ], columns=["Istilah", "Penjelasan Sederhana"])
     st.dataframe(glossary, width="stretch", hide_index=True)
 
-    st.markdown("### 4. Ringkasan Cepat Pemilihan Filter")
+    st.markdown("### 5. Ringkasan Cepat Pemilihan Filter")
     cheat = pd.DataFrame([
         ("Bintik hitam-putih tajam (Salt-and-Pepper)", "Median Filter", "Nilai tengah otomatis membuang piksel ekstrem 0 dan 255 tanpa menggeser piksel normal."),
         ("Bintik pasir halus merata (Gaussian)", "Bilateral Filter", "Menghaluskan area berpasir sambil menjaga batas tepi tulang tetap tajam."),
